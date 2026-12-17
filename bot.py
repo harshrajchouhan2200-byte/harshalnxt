@@ -9,6 +9,8 @@ import os
 import io
 import urllib.parse
 import logging
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from datetime import datetime, timezone, timedelta
 
 import qrcode
@@ -2458,6 +2460,24 @@ async def post_init(app):
         logger.warning(f"get_me failed: {e}")
 
 
+class _HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, format, *args):
+        return
+
+
+def _start_health_server():
+    port = int(os.getenv("PORT", "10000"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), _HealthHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    logger.info(f"Health server listening on 0.0.0.0:{port}")
+
+
 def build_app():
     app = (
         Application.builder()
@@ -2479,6 +2499,7 @@ def build_app():
 
 if __name__ == "__main__":
     init_db()
+    _start_health_server()
     build_app().run_polling(
         allowed_updates=Update.ALL_TYPES,
         drop_pending_updates=True,
