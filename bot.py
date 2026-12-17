@@ -73,6 +73,50 @@ DEFAULT_PROOF_TEMPLATE = (
     "📅 {date_str}\n\n"
     "🤖 Official bot: {bot_mention}"
 )
+DEFAULT_PLAN_MSG = (
+    "💎 {plan_name}\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "💰 Price: ₹{price}\n"
+    "⏳ Validity: Lifetime\n"
+    "🔒 Secure UPI payment\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "🎯 Tap Pay Now"
+)
+DEFAULT_PAY_MSG = (
+    "🔥 NEW OFFER\n"
+    "🏷 MRP: <s>₹{mrp}</s> → ₹{price}  (You Save ₹{saved})\n"
+    "━━━━━━━━━━━━━━━\n"
+    "💳 Scan & Pay Securely ✨\n"
+    "━━━━━━━━━━━━━━━\n"
+    "🛍 Plan: {short_name}\n"
+    "💰 Amount: ₹{price}\n"
+    "💳 UPI: <code>{upi}</code>\n"
+    "━━━━━━━━━━━━━━━\n\n"
+    "📸 Ye QR code scan karke ₹{price} pay karein\n"
+    "📱 Payment ke baad Verify Payment par tap karein aur screenshot bhejein"
+)
+
+PERMANENT_DEFAULTS = {
+    "welcome_text": WELCOME_TEXT_DEFAULT,
+    "welcome_image": "",
+    "welcome_videos": "[]",
+    "extra_admins": "",
+    "upi_id": "paytm.s2zpx1w@pty",
+    "support_id": "",
+    "support_msg": "🆘 Need Help?\n━━━━━━━━━━━━━━━━━━━━\nOur support team is ready to help.\nTap below to reach out.",
+    "howtobuy_msg": "📖 How to Buy\n\n1. Pick a plan\n2. Pay via UPI\n3. Send screenshot + UTR\n4. Instant access",
+    "proof_msg": "🎯 Proof of Our Delivery\n━━━━━━━━━━━━━━━━━━━━\nAll deliveries verified.\nJoin our channel for live proof & updates.",
+    "proof_template": DEFAULT_PROOF_TEMPLATE,
+    "default_plan_msg": DEFAULT_PLAN_MSG,
+    "default_pay_msg": DEFAULT_PAY_MSG,
+    "proof_channel": "",
+    "premium_channel": "",
+    "plan_photo": "",
+    "protect_content": "1",
+    "purge_delay_sec": str(DEFAULT_PURGE_DELAY_SEC),
+    "start_plan_style": "primary",
+    "start_bottom_style": "success",
+}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -217,14 +261,18 @@ def mask_value(raw: str, keep_start: int = 2, keep_end: int = 3) -> str:
 
 
 def get_setting(key: str, default=None):
-    con = db()
+    fallback = PERMANENT_DEFAULTS.get(key, default)
     try:
-        row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        if row is None or row["value"] is None:
-            return default
-        return row["value"]
-    finally:
-        con.close()
+        con = db()
+        try:
+            row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            if row is None or row["value"] is None or str(row["value"]).strip() == "":
+                return fallback
+            return row["value"]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return fallback
 
 
 def set_setting(key: str, value: str):
@@ -240,7 +288,7 @@ def set_setting(key: str, value: str):
 
 
 def is_protected() -> bool:
-    return get_setting("protect_content", "0") == "1"
+    return get_setting("protect_content", "1") == "1"
 
 
 def get_purge_delay() -> int:
@@ -249,6 +297,11 @@ def get_purge_delay() -> int:
         return max(0, min(int(raw), 3600))
     except ValueError:
         return DEFAULT_PURGE_DELAY_SEC
+
+
+def get_style(key: str, default: str) -> str:
+    val = (get_setting(key, default) or default).strip().lower()
+    return val if val in {"primary", "success", "danger"} else default
 
 
 def track_msg(context, sent_msg, is_start: bool = False):
@@ -386,24 +439,7 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
             """
         )
-        defaults = {
-            "welcome_text": WELCOME_TEXT_DEFAULT,
-            "welcome_image": "",
-            "welcome_videos": "[]",
-            "extra_admins": "",
-            "upi_id": "paytm.s2zpx1w@pty",
-            "support_id": "",
-            "support_msg": "🆘 Need Help?\n━━━━━━━━━━━━━━━━━━━━\nOur support team is ready to help.\nTap below to reach out.",
-            "howtobuy_msg": "📖 How to Buy\n\n1. Pick a plan\n2. Pay via UPI\n3. Send screenshot + UTR\n4. Instant access",
-            "proof_msg": "🎯 Proof of Our Delivery\n━━━━━━━━━━━━━━━━━━━━\nAll deliveries verified.\nJoin our channel for live proof & updates.",
-            "proof_template": DEFAULT_PROOF_TEMPLATE,
-            "proof_channel": "",
-            "premium_channel": "",
-            "plan_photo": "",
-            "protect_content": "1",
-            "purge_delay_sec": str(DEFAULT_PURGE_DELAY_SEC),
-        }
-        for key, val in defaults.items():
+        for key, val in PERMANENT_DEFAULTS.items():
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, val))
 
         cur = con.execute("SELECT value FROM settings WHERE key='welcome_text'").fetchone()
@@ -551,22 +587,27 @@ def back_kb(target: str = "admin:menu"):
 
 
 def start_menu_keyboard(plans):
-    rows = [[btn(f"💎 {p['name']}", f"plan:view:{p['id']}", style="danger")] for p in plans]
+    top_style = get_style("start_plan_style", "primary")
+    bottom_style = get_style("start_bottom_style", "success")
+    rows = [[btn(f"💎 {p['name']}", f"plan:view:{p['id']}", style=top_style)] for p in plans]
     rows.append([
-        btn("📖 How to Buy", "menu:howtobuy", style="success"),
-        btn("🆘 Support", "menu:support", style="danger"),
+        btn("📖 How to Buy", "menu:howtobuy", style=bottom_style),
+        btn("🆘 Support", "menu:support", style=bottom_style),
     ])
-    rows.append([btn("🎯 Proof of Delivery", "menu:proof", style="success")])
+    rows.append([btn("🎯 Proof of Delivery", "menu:proof", style=bottom_style)])
     return InlineKeyboardMarkup(rows)
 
 
 def admin_main_keyboard():
     return InlineKeyboardMarkup([
         [btn("📊 Dashboard", "admin:dashboard", style="success"), btn("💎 Plans", "admin:plans", style="success")],
-        [btn("✏️ Edit Texts", "admin:texts", style="success"), btn("📤 Forward Proof", "admin:proof:send", style="primary")],
-        [btn("📢 Broadcast", "admin:broadcast", style="primary"), btn("💳 Payments", "admin:payments", style="primary")],
-        [btn("⚙️ Bot Settings", "admin:settings", style="primary"), btn("🖼️ Welcome Settings", "admin:welcome", style="primary")],
-        [btn("⏱ Purge Delay (Old Msgs)", "admin:set:purge_delay_sec", style="primary")],
+        [btn("✏️ Edit Welcome Text", "admin:set:welcome_text", style="primary"), btn("✏️ Edit How to Buy", "admin:set:howtobuy_msg", style="primary")],
+        [btn("✏️ Edit Support Text", "admin:set:support_msg", style="primary"), btn("✏️ Edit Proof Menu", "admin:set:proof_msg", style="primary")],
+        [btn("🧾 Edit Proof Template", "admin:set:proof_template", style="primary"), btn("🏦 Edit UPI ID", "admin:set:upi_id", style="primary")],
+        [btn("📝 Edit Plan Default", "admin:set:default_plan_msg", style="primary"), btn("💳 Edit Pay Default", "admin:set:default_pay_msg", style="primary")],
+        [btn("📤 Forward Proof", "admin:proof:send", style="primary"), btn("📢 Broadcast", "admin:broadcast", style="primary")],
+        [btn("🎨 Button Colours", "admin:colors", style="primary"), btn("⏱ Purge Delay", "admin:set:purge_delay_sec", style="primary")],
+        [btn("⚙️ Bot Settings", "admin:settings", style="primary"), btn("🖼️ Welcome Media", "admin:welcome", style="primary")],
         [btn("🥵 Demo Videos", "admin:demo", style="danger"), btn("🛡 Content Protection", "admin:protect", style="primary")],
         [btn("🏷 Change Bot Name", "admin:change_name", style="primary"), btn("🖼 Change Bot Photo", "admin:change_photo", style="primary")],
         [btn("🧬 Clone Bot", "admin:clone_bot", style="danger")],
@@ -789,26 +830,27 @@ def format_proof_caption(payment_id: int, plan_name: str, amount: float, validit
     )
 
 
-async def send_proof_forward(bot, source_chat_id=None, source_message_id=None, custom_caption=None, photo_file_id=None):
+async def send_proof_to_channel(bot, proof_text: str, photo_file_id: str | None = None, reply_markup=None, source_chat_id=None, source_message_id=None):
     proof = (get_setting("proof_channel", "") or "").strip()
-    target_channel = ""
-    if proof:
-        if proof.startswith(("https://t.me/", "t.me/")):
-            slug = proof.rstrip("/").split("/")[-1]
-            target_channel = slug if slug.startswith("+") else ("@" + slug)
-        else:
-            target_channel = proof
+    if not proof:
+        return False
+    if proof.startswith(("https://t.me/", "t.me/")):
+        slug = proof.rstrip("/").split("/")[-1]
+        target_channel = slug if slug.startswith("+") else ("@" + slug)
+    else:
+        target_channel = proof
 
-    if target_channel:
-        try:
-            if source_chat_id and source_message_id:
-                await bot.forward_message(chat_id=target_channel, from_chat_id=source_chat_id, message_id=source_message_id)
-            elif photo_file_id:
-                await send_photo_msg(bot, target_channel, photo_file_id, custom_caption or "✅ Verified Proof")
-            elif custom_caption:
-                await send_msg(bot, target_channel, custom_caption)
-        except TelegramError as exc:
-            logger.warning("proof forward failed: %s", exc)
+    try:
+        if source_chat_id and source_message_id:
+            await bot.forward_message(chat_id=target_channel, from_chat_id=source_chat_id, message_id=source_message_id)
+        elif photo_file_id:
+            await send_photo_msg(bot, target_channel, photo_file_id, proof_text or "✅ Verified Proof", reply_markup=reply_markup)
+        else:
+            await send_msg(bot, target_channel, proof_text or "✅ Verified Proof", reply_markup=reply_markup)
+        return True
+    except TelegramError as exc:
+        logger.warning("proof channel send failed: %s", exc)
+        return False
 
 
 async def _broadcast_new_purchase(bot, plan_name, amount, payment_id, screenshot_file_id, user_id=0, utr="", validity_days=30):
@@ -826,7 +868,7 @@ async def _broadcast_new_purchase(bot, plan_name, amount, payment_id, screenshot
         [btn(f"🛒 Buy now — @{me.username}", url=f"https://t.me/{me.username}", style="success")] if me.username else [btn("💎 Buy Now", "menu:home", style="success")]
     ])
 
-    await send_proof_forward(bot, custom_caption=proof_text, photo_file_id=screenshot_file_id)
+    await send_proof_to_channel(bot, proof_text=proof_text, photo_file_id=screenshot_file_id, reply_markup=kb)
 
     con = db()
     try:
@@ -971,11 +1013,9 @@ async def send_plan_demo_batch(bot, chat_id: int, pid: int, context):
     plan = fetch_plan(pid)
     if not plan:
         return None
-    default_msg = (
-        f"💎 {plan['name']}\n━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 Price: ₹{float(plan['price']):g}\n⏳ Validity: Lifetime\n"
-        f"🔒 Secure UPI payment\n━━━━━━━━━━━━━━━━━━━━\n🎯 Tap Pay Now"
-    )
+    price_num = int(round(float(plan["price"])))
+    tpl = get_setting("default_plan_msg", DEFAULT_PLAN_MSG) or DEFAULT_PLAN_MSG
+    default_msg = tpl.replace("{plan_name}", plan["name"]).replace("{price}", str(price_num))
     msg_text = plan["plan_message"] or default_msg
     kb = InlineKeyboardMarkup([
         [btn("💳 Pay Now (Secure UPI)", f"plan:pay:{pid}", style="danger")],
@@ -1065,6 +1105,7 @@ async def plan_pay(q, context, pid: int):
     await purge_previous_chat(context.bot, q.message.chat_id, context, keep_start_only=False)
 
     price = float(plan["price"])
+    price_int = int(round(price))
     amount = f"{price:.2f}".rstrip("0").rstrip(".")
     uri = "upi://pay?" + urllib.parse.urlencode({"pa": upi, "pn": "Premium", "am": amount, "cu": "INR"})
     qr_buf = io.BytesIO()
@@ -1076,20 +1117,16 @@ async def plan_pay(q, context, pid: int):
         return
     qr_buf.seek(0)
 
-    before_default = int(round(price * 3))
+    mrp_val = int(round(price * 3))
+    saved_val = max(0, mrp_val - price_int)
     short_name = plan["name"].split(" — ")[0].strip() if " — " in plan["name"] else plan["name"]
+    pay_tpl = get_setting("default_pay_msg", DEFAULT_PAY_MSG) or DEFAULT_PAY_MSG
     default_msg = (
-        f"🔥 NEW OFFER\n"
-        f"🏷 MRP: <s>₹{before_default}</s> → ₹{int(price)}  (You Save ₹{before_default - int(price)})\n"
-        "━━━━━━━━━━━━━━━\n"
-        "💳 Scan & Pay Securely ✨\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"🛍 Plan: {short_name}\n"
-        f"💰 Amount: ₹{int(price)}\n"
-        f"💳 UPI: <code>{esc(upi)}</code>\n"
-        "━━━━━━━━━━━━━━━\n\n"
-        f"📸 Ye QR code scan karke ₹{int(price)} pay karein\n"
-        "📱 Payment ke baad Verify Payment par tap karein aur screenshot bhejein"
+        pay_tpl.replace("{mrp}", str(mrp_val))
+        .replace("{price}", str(price_int))
+        .replace("{saved}", str(saved_val))
+        .replace("{short_name}", short_name)
+        .replace("{upi}", esc(upi))
     )
     msg_text = (plan["pay_message"] or default_msg).replace("{upi}", upi)
     kb = InlineKeyboardMarkup([
@@ -1273,6 +1310,25 @@ async def start(update: Update, context):
     await send_start_screen(context.bot, update.effective_chat.id, context)
 
 
+async def help_cmd(update: Update, context):
+    if not update.message:
+        return
+    msg = (
+        "📌 Available Commands\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "/start — Main menu & plans\n"
+        "/help — Command list"
+    )
+    if admin_only(update):
+        msg += (
+            "\n\n👑 Admin Commands\n"
+            "/admin — Open admin panel\n"
+            "/admins — View admin IDs & panel\n"
+            "/done — Finish multi-step media upload"
+        )
+    await reply_msg(update, msg, context=context)
+
+
 async def admin_cmd(update: Update, context):
     if not update.message:
         return
@@ -1284,6 +1340,23 @@ async def admin_cmd(update: Update, context):
         context.bot,
         update.effective_chat.id,
         "👑 Admin Panel\nChoose an option below:",
+        reply_markup=admin_main_keyboard(),
+        context=context,
+    )
+
+
+async def admins_cmd(update: Update, context):
+    if not update.message:
+        return
+    if not admin_only(update):
+        await reply_msg(update, "⛔ Admin only", context=context)
+        return
+    ids = sorted(current_admin_ids())
+    lines = ["👑 Bot Admins", "━━━━━━━━━━━━━━━━━━━━"] + [f"🆔 <code>{uid}</code>" for uid in ids]
+    await send_msg(
+        context.bot,
+        update.effective_chat.id,
+        "\n".join(lines),
         reply_markup=admin_main_keyboard(),
         context=context,
     )
@@ -1328,6 +1401,13 @@ async def admin_dashboard(q, context):
         con.close()
 
     best_txt = f"{best['plan_name']} ({best['c']})" if best else "-"
+    active_upi = esc(get_setting("upi_id"))
+    active_purge = get_purge_delay()
+    purge_txt = "OFF" if active_purge == 0 else f"{active_purge}s"
+    top_style = esc(get_style("start_plan_style", "primary"))
+    bot_style = esc(get_style("start_bottom_style", "success"))
+    proof_ch = esc(get_setting("proof_channel") or "Not set")
+
     msg = (
         "📊 DASHBOARD\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -1342,7 +1422,13 @@ async def admin_dashboard(q, context):
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 Revenue: ₹{float(revenue):.2f}\n"
         f"📅 Today: ₹{float(today_rev):.2f}\n"
-        f"🏆 Best Plan: {best_txt}"
+        f"🏆 Best Plan: {best_txt}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "⚙️ ACTIVE SETTINGS\n"
+        f"🏦 UPI: <code>{active_upi}</code>\n"
+        f"⏱ Purge Delay: {purge_txt}\n"
+        f"🎨 Top/Bottom: {top_style} / {bot_style}\n"
+        f"🏪 Proof Channel: {proof_ch}"
     )
     kb = InlineKeyboardMarkup([
         [btn("🔄 Refresh", "admin:dashboard", style="primary")],
@@ -1351,16 +1437,21 @@ async def admin_dashboard(q, context):
     await edit_msg(q, msg, reply_markup=kb)
 
 
-async def admin_texts_menu(q):
+async def admin_colors_menu(q):
     await answer(q)
+    top_c = get_style("start_plan_style", "primary")
+    bot_c = get_style("start_bottom_style", "success")
     kb = InlineKeyboardMarkup([
-        [btn("🏠 Welcome Text", "admin:set:welcome_text", style="primary"), btn("📖 How to Buy", "admin:set:howtobuy_msg", style="primary")],
-        [btn("🆘 Support Text", "admin:set:support_msg", style="primary"), btn("🎯 Proof Menu Text", "admin:set:proof_msg", style="primary")],
-        [btn("🧾 Proof Template", "admin:set:proof_template", style="success"), btn("🏦 UPI ID", "admin:set:upi_id", style="success")],
-        [btn("📋 Edit Plan Texts", "admin:plans:view", style="primary")],
+        [btn("🟦 Preset: Blue Top + Green 3", "admin:color:preset:blue_green", style="success")],
+        [btn("🔵 Top Plans: Blue", "admin:color:top:primary", style="primary"), btn("🟢 Top Plans: Green", "admin:color:top:success", style="success")],
+        [btn("🟢 Bottom 3: Green", "admin:color:bot:success", style="success"), btn("🔵 Bottom 3: Blue", "admin:color:bot:primary", style="primary")],
         [btn("🔙 Back", "admin:menu", style="primary")],
     ])
-    await edit_msg(q, "✏️ Edit Any Bot Text\nChoose what you want to edit:", reply_markup=kb)
+    await edit_msg(
+        q,
+        f"🎨 Start Menu Button Colours\n\nTop Plan Buttons: {top_c}\nBottom 3 Buttons: {bot_c}",
+        reply_markup=kb,
+    )
 
 
 async def admin_pay_approve(q, context, pid: int):
@@ -1616,8 +1707,20 @@ async def handle_admin_callback(q, context, data: str):
     if data == "admin:dashboard":
         await admin_dashboard(q, context)
         return
-    if data == "admin:texts":
-        await admin_texts_menu(q)
+    if data == "admin:colors":
+        await admin_colors_menu(q)
+        return
+    if data.startswith("admin:color:"):
+        await answer(q, "Updated ✅", True)
+        parts = data.split(":")
+        if parts[2] == "preset" and parts[3] == "blue_green":
+            set_setting("start_plan_style", "primary")
+            set_setting("start_bottom_style", "success")
+        elif parts[2] == "top":
+            set_setting("start_plan_style", parts[3])
+        elif parts[2] == "bot":
+            set_setting("start_bottom_style", parts[3])
+        await admin_colors_menu(q)
         return
     if data == "admin:proof:send":
         await answer(q)
@@ -1738,7 +1841,6 @@ async def handle_admin_callback(q, context, data: str):
             [btn("🔓 Premium Fallback", "admin:set:premium_channel", style="primary")],
             [btn("🆘 Support Username/Link", "admin:set:support_id", style="primary")],
             [btn("🏪 Proof Channel", "admin:set:proof_channel", style="primary")],
-            [btn("📖 How to Buy Msg", "admin:set:howtobuy_msg", style="primary")],
             [btn("🔙 Back", "admin:menu", style="primary")],
         ]
         await edit_msg(q, "⚙️ Bot Settings", reply_markup=InlineKeyboardMarkup(rows))
@@ -1757,7 +1859,7 @@ async def handle_admin_callback(q, context, data: str):
                 reply_markup=back_kb("admin:menu"),
             )
         else:
-            await edit_msg(q, f"📝 Send new value for {key}:", reply_markup=back_kb("admin:texts"))
+            await edit_msg(q, f"📝 Send new text/value for {key}:", reply_markup=back_kb("admin:menu"))
         return
     if data == "admin:welcome":
         await answer(q)
@@ -1912,20 +2014,20 @@ async def handle_admin_state(update: Update, context, state: str) -> bool:
     if state == "proof_forward_input":
         context.user_data.pop("_manual_state", None)
         if msg.forward_origin:
-            await send_proof_forward(context.bot, source_chat_id=msg.chat_id, source_message_id=msg.message_id)
-            await reply_msg(update, "✅ Proof forwarded to Proof Channel.", context=context)
+            sent_ok = await send_proof_to_channel(context.bot, proof_text="", source_chat_id=msg.chat_id, source_message_id=msg.message_id)
+            await reply_msg(update, "✅ Proof forwarded to Proof Channel." if sent_ok else "⚠️ Proof channel set/permission check karein.", context=context)
             return True
         if msg.photo:
-            await send_proof_forward(
+            sent_ok = await send_proof_to_channel(
                 context.bot,
-                custom_caption=msg.caption or "✅ Payment verified",
+                proof_text=msg.caption or "✅ Payment verified",
                 photo_file_id=msg.photo[-1].file_id,
             )
-            await reply_msg(update, "✅ Proof photo sent to Proof Channel.", context=context)
+            await reply_msg(update, "✅ Proof photo sent to Proof Channel." if sent_ok else "⚠️ Proof channel set/permission check karein.", context=context)
             return True
         if text:
-            await send_proof_forward(context.bot, custom_caption=text)
-            await reply_msg(update, "✅ Proof message sent to Proof Channel.", context=context)
+            sent_ok = await send_proof_to_channel(context.bot, proof_text=text)
+            await reply_msg(update, "✅ Proof message sent to Proof Channel." if sent_ok else "⚠️ Proof channel set/permission check karein.", context=context)
             return True
         await reply_msg(update, "❌ Forward a message or send photo/text.", context=context)
         return True
@@ -2204,7 +2306,9 @@ def build_app() -> Application:
         .build()
     )
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
+    app.add_handler(CommandHandler("admins", admins_cmd))
     app.add_handler(CommandHandler("done", done_cmd))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, message_router))
