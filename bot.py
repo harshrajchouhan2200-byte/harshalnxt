@@ -32,7 +32,7 @@ from telegram.ext import (
     filters,
 )
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8820458958:AAFaT44joY_q3HEuqyRhquFZifP_bdFRq7c")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "8346199447"))
 ADMIN_IDS = {ADMIN_ID}
 try:
@@ -44,25 +44,17 @@ DB_FILE = os.getenv("DB_FILE", "nhext.sqlite")
 EMOJI_FILE = "multi.txt"
 ENABLE_PREMIUM_EMOJI = True
 LIFETIME_DAYS = 36500
-VERIFY_COOLDOWN_SEC = 10
+VERIFY_COOLDOWN_SEC = 20
 DEFAULT_PURGE_DELAY_SEC = 60
 QR_PURGE_DELAY_SEC = 600
 DEFAULT_UPI_ID = "harshal-bhaichouhan@fam"
 
 DEFAULT_WELCOME = "💎 WELCOME TO PREMIUM 💎\n\n👇 Choose a plan below"
 WELCOME_TEXT_DEFAULT = (
-    "🔥 Welcome to CORN 🌽 STORE! 🔥\n\n"
-    "👋 Hello KHARIDYE CHOOT KE VIDEOS 😘🤡\n\n"
-    "🫦𝐏𝐑𝐄𝐌𝐈𝐔𝐌 𝐕𝐈𝐑𝐀𝐋 𝐂𝐎𝐋𝐋𝐄𝐂𝐓𝐈𝐎𝐍 𝐔𝐍𝐋𝐎𝐂𝐊𝐄𝐃🔥\n\n"
-    "🤯 ALL IN ONE GROUP 💋💦\n"
-    "🌚 Mom & Kid 🍼😍 -\n"
-    "🥵 CH!LD  P@RN💀 -\n"
-    "🧿 Viral LE@KS 🍼🛒\n"
-    "🌝R@pe  🛒🤐 -\n"
-    "👄 Indian desi 💦 -\n\n"
-    "🚸INSTANT JOIN\n"
-    "💯DIRECT VIDEOS AND TRUSTED 🥵\n\n"
-    "⬇️ Choose a plan below:"
+    "🔥 <b>Welcome to Store</b> 🔥\n"
+    "━━━━━━━━━━━━━━━\n"
+    "Select a pack below to view details and pay.\n"
+    "⬇️ <b>Choose a plan below:</b>"
 )
 DEFAULT_PROOF_TEMPLATE = (
     "✅ Payment verified · Sale #{payment_id}\n\n"
@@ -76,12 +68,13 @@ DEFAULT_PROOF_TEMPLATE = (
     "🤖 Official bot: {bot_mention}"
 )
 DEFAULT_PLAN_MSG = (
-    "✨ <b>{plan_name}</b> ✨\n"
-    "━━━━━━━━━━━━━━━\n"
-    "📌\n"
-    "💰 <b>Price: ₹{price}</b>\n"
-    "━━━━━━━━━━━━━━━\n\n"
-    "⬇️ <b>Tap below to pay &amp; get your p@rn videos 🥵instantly!</b>"
+    "💎 {plan_name}\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "💰 Price: ₹{price}\n"
+    "⏳ Validity: Lifetime\n"
+    "🔒 Secure UPI payment\n"
+    "━━━━━━━━━━━━━━━━━━━━\n"
+    "🎯 Tap Pay Now"
 )
 DEFAULT_PAY_MSG = (
     "💳 <b>Scan &amp; Pay Securely ✨</b>\n"
@@ -102,7 +95,7 @@ PERMANENT_DEFAULTS = {
     "upi_id": DEFAULT_UPI_ID,
     "support_id": "",
     "support_msg": "🆘 Need Help?\n━━━━━━━━━━━━━━━━━━━━\nOur support team is ready to help.\nTap below to reach out.",
-    "howtobuy_msg": "📖 How to Buy\n\n1. Pick a plan\n2. Pay via UPI\n3. Send screenshot or UTR\n4. Instant access",
+    "howtobuy_msg": "📖 How to Buy\n\n1. Pick a plan\n2. Pay via UPI\n3. Send screenshot + UTR\n4. Instant access",
     "proof_msg": "🎯 Proof of Our Delivery\n━━━━━━━━━━━━━━━━━━━━\nAll deliveries verified.\nJoin our channel for live proof & updates.",
     "proof_template": DEFAULT_PROOF_TEMPLATE,
     "default_plan_msg": DEFAULT_PLAN_MSG,
@@ -246,11 +239,6 @@ def now_iso() -> str:
 
 def esc(value) -> str:
     return html.escape("" if value is None else str(value))
-
-
-def user_mention_html(user_id: int, username: str = "", first_name: str = "") -> str:
-    label = (first_name or "").strip() or (f"@{username.lstrip('@')}" if username else f"User {user_id}")
-    return f'<a href="tg://user?id={int(user_id)}">{esc(label)}</a>'
 
 
 def mask_value(raw: str, keep_start: int = 2, keep_end: int = 3) -> str:
@@ -445,22 +433,15 @@ def init_db():
         for key, val in PERMANENT_DEFAULTS.items():
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, val))
 
-        cur = con.execute("SELECT value FROM settings WHERE key='welcome_text'").fetchone()
-        if cur and cur["value"] == DEFAULT_WELCOME:
-            con.execute("UPDATE settings SET value=? WHERE key='welcome_text'", (WELCOME_TEXT_DEFAULT,))
-
         plan_count = con.execute("SELECT COUNT(*) AS c FROM plans").fetchone()["c"]
         if plan_count == 0:
             seed_plans = [
-                ("INSTA LEA3KS 🥵 💦", 35.0, LIFETIME_DAYS, "https://t.me/+JAf5ASvtLrliYzhl", "", "", 1),
-                ("Mo0m&son🫦 — ₹40 🔥 75% OFF", 40.0, LIFETIME_DAYS, "https://t.me/+JAf5ASvtLrliYzhl", "", "", 1),
-                ("Snapchat Leaks👻 — ₹50 🔥 90% OFF", 50.0, LIFETIME_DAYS, "https://t.me/+06Vq-5EdTQMzYjc1", "", "", 1),
-                ("INDIAN DESI🥵 — ₹45", 45.0, LIFETIME_DAYS, "https://t.me/+7MOzaD6XpuVkYTk1", "", "", 1),
-                ("Desi Drama🥵 — ₹40 🔥 60% OFF", 40.0, LIFETIME_DAYS, "https://t.me/+ZM5_x0963I5kN2Fl", "", "", 1),
-                ("BHA! B€HEN/bro& sis — ₹60 🔥 60% OFF", 60.0, LIFETIME_DAYS, "https://t.me/+So1J-Db3n55kMzM1", "", "", 1),
-                ("Insta Models💃 — ₹149 🔥 70% OFF", 149.0, LIFETIME_DAYS, "https://t.me/+xIpfXZ8sFi02Zjhl", "", "", 1),
-                ("All in one 👄 — ₹200 🔥 80% OFF", 200.0, LIFETIME_DAYS, "https://t.me/+JAf5ASvtLrliYzhl", "", "", 1),
-                ("🌚Special Lifetime 🥵 — ₹750 🔥 25% OFF", 750.0, LIFETIME_DAYS, "https://t.me/+06Vq-5EdTQMzYjc1", "", "", 1),
+                ("Pack 1 — ₹40", 40.0, LIFETIME_DAYS, "", "", "", 1),
+                ("Pack 2 — ₹50", 50.0, LIFETIME_DAYS, "", "", "", 1),
+                ("Pack 3 — ₹45", 45.0, LIFETIME_DAYS, "", "", "", 1),
+                ("Pack 4 — ₹60", 60.0, LIFETIME_DAYS, "", "", "", 1),
+                ("Pack 5 — ₹149", 149.0, LIFETIME_DAYS, "", "", "", 1),
+                ("Pack 6 — ₹200", 200.0, LIFETIME_DAYS, "", "", "", 1),
             ]
             for row in seed_plans:
                 con.execute(
@@ -512,6 +493,13 @@ def admin_only(obj) -> bool:
     return bool(user and user.id in current_admin_ids())
 
 
+def safe_name(user) -> str:
+    if user.username:
+        return "@" + user.username
+    full = (user.first_name or "") + ((" " + user.last_name) if user.last_name else "")
+    return full.strip() or str(user.id)
+
+
 def is_user_blocked(uid: int) -> bool:
     con = db()
     try:
@@ -532,7 +520,7 @@ def set_user_ban(uid: int, banned: bool):
 def check_rate_limit(uid: int) -> bool:
     now_ts = time.monotonic()
     prev = _USER_LAST_ACTION.get(uid, 0.0)
-    if now_ts - prev < 1.0:
+    if now_ts - prev < 1.2:
         return False
     _USER_LAST_ACTION[uid] = now_ts
     return True
@@ -573,7 +561,6 @@ def start_menu_keyboard(plans):
     top_style = get_style("start_plan_style", "primary")
     bottom_style = get_style("start_bottom_style", "success")
     rows = [[btn(f"💎 {p['name']}", f"plan:view:{p['id']}", style=top_style)] for p in plans]
-    rows.append([btn("🎟 My Membership", "menu:membership", style=top_style)])
     rows.append([
         btn("📖 How to Buy", "menu:howtobuy", style=bottom_style),
         btn("🆘 Support", "menu:support", style=bottom_style),
@@ -584,7 +571,8 @@ def start_menu_keyboard(plans):
 
 def admin_main_keyboard():
     return InlineKeyboardMarkup([
-        [btn("📊 Dashboard", "admin:dashboard", style="success"), btn("💎 Plans & Links", "admin:plans", style="success")],
+        [btn("📊 Dashboard", "admin:dashboard", style="success"), btn("💎 Plans", "admin:plans", style="success")],
+        [btn("🔗 Plan Links", "admin:plans:links", style="primary"), btn("✏️ Edit / Delete Plans", "admin:plans:view", style="primary")],
         [btn("👥 All Users", "admin:users:0", style="primary"), btn("📤 Forward Proof", "admin:proof:send", style="primary")],
         [btn("✏️ Edit Welcome Text", "admin:set:welcome_text", style="primary"), btn("✏️ Edit How to Buy", "admin:set:howtobuy_msg", style="primary")],
         [btn("✏️ Edit Support Text", "admin:set:support_msg", style="primary"), btn("✏️ Edit Proof Menu", "admin:set:proof_msg", style="primary")],
@@ -593,7 +581,7 @@ def admin_main_keyboard():
         [btn("📢 Broadcast", "admin:broadcast", style="primary"), btn("🎨 Button Colours", "admin:colors", style="primary")],
         [btn("⏱ Purge Delay (1m)", "admin:set:purge_delay_sec", style="primary"), btn("💳 QR Purge (10m)", "admin:set:qr_purge_delay_sec", style="primary")],
         [btn("⚙️ Bot Settings", "admin:settings", style="primary"), btn("🖼️ Welcome Media", "admin:welcome", style="primary")],
-        [btn("🥵 Demo Videos", "admin:demo", style="danger"), btn("🛡 Content Protection", "admin:protect", style="primary")],
+        [btn("🎬 Demo Videos", "admin:demo", style="danger"), btn("🛡 Content Protection", "admin:protect", style="primary")],
         [btn("📤 Export DB+Media", "admin:db:export", style="success"), btn("📥 Import DB+Media", "admin:db:import", style="danger")],
         [btn("💾 Backup SQLite", "admin:db:backup", style="primary")],
     ])
@@ -778,8 +766,7 @@ async def send_start_screen(bot, chat_id: int, context):
         vids = [v for v in vids if v][:10]
         if vids:
             try:
-                media = [InputMediaVideo(v, has_spoiler=True) for v in vids]
-                vid_msgs = await bot.send_media_group(chat_id, media=media, protect_content=protect)
+                vid_msgs = await bot.send_media_group(chat_id, media=[InputMediaVideo(v, has_spoiler=True) for v in vids], protect_content=protect)
                 for m in vid_msgs:
                     track_msg(context, m)
                     current_ids.append(m.message_id)
@@ -799,69 +786,54 @@ async def send_proof_to_channel(bot, proof_text: str, photo_file_id: str | None 
     proof = (get_setting("proof_channel", "") or "").strip()
     if not proof:
         return False
+    target = proof
     if proof.startswith(("https://t.me/", "t.me/")):
         slug = proof.rstrip("/").split("/")[-1]
-        target_channel = slug if slug.startswith("+") else ("@" + slug)
-    else:
-        target_channel = proof
+        target = slug if slug.startswith("+") else "@" + slug
     try:
         if source_chat_id and source_message_id:
-            await bot.forward_message(chat_id=target_channel, from_chat_id=source_chat_id, message_id=source_message_id)
+            await bot.forward_message(chat_id=target, from_chat_id=source_chat_id, message_id=source_message_id)
         elif photo_file_id:
-            await send_photo_msg(bot, target_channel, photo_file_id, proof_text or "✅ Verified Proof", reply_markup=reply_markup)
+            await send_photo_msg(bot, target, photo_file_id, proof_text or "✅ Verified Proof", reply_markup=reply_markup)
         else:
-            await send_msg(bot, target_channel, proof_text or "✅ Verified Proof", reply_markup=reply_markup)
+            await send_msg(bot, target, proof_text or "✅ Verified Proof", reply_markup=reply_markup)
         return True
     except TelegramError as exc:
         logger.warning("proof channel send failed: %s", exc)
         return False
 
 
+async def start(update: Update, context):
+    if not update.message or not update.effective_user:
+        return
+    user = update.effective_user
+    if not check_rate_limit(user.id):
+        return
+    con = db()
+    try:
+        existing = con.execute("SELECT id FROM users WHERE id=?", (user.id,)).fetchone()
+    finally:
+        con.close()
+    register_user(user)
+    if existing is None:
+        for admin_id in current_admin_ids():
+            try:
+                await send_html(
+                    context.bot,
+                    admin_id,
+                    f"🆕 <b>NEW USER JOINED</b>\n👤 <a href=\"tg://user?id={user.id}\">{esc(safe_name(user))}</a>\n🆔 <code>{user.id}</code>",
+                )
+            except TelegramError:
+                pass
+    if is_user_blocked(user.id):
+        await reply_msg(update, "⛔ You are blocked.", context=context)
+        return
+    await send_start_screen(context.bot, update.effective_chat.id, context)
+
+
 async def menu_home(q, context):
     await answer(q)
     await send_start_screen(context.bot, q.message.chat_id, context)
-
-
-async def menu_membership(q, context):
-    await answer(q)
-    uid = q.from_user.id
-    con = db()
-    try:
-        user = con.execute("SELECT premium_until, status FROM users WHERE id=?", (uid,)).fetchone()
-        last_pay = con.execute("SELECT * FROM payments WHERE user_id=? ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
-    finally:
-        con.close()
-
-    active = False
-    expiry_txt = "Not active"
-    if user and user["premium_until"]:
-        try:
-            dt = datetime.fromisoformat(user["premium_until"])
-            if dt > datetime.now(timezone.utc):
-                active = True
-                expiry_txt = "Lifetime" if (dt - datetime.now(timezone.utc)).days > 3000 else dt.strftime("%d %b %Y")
-        except Exception:
-            pass
-
-    status_line = "👑 Active Premium" if active else "🆓 Free Account"
-    order_line = "No orders yet"
-    if last_pay:
-        order_line = f"#{last_pay['id']} · {esc(last_pay['plan_name'])} · <b>{esc(last_pay['status'].upper())}</b>"
-
-    msg = (
-        "🎟 <b>My Membership</b>\n"
-        "━━━━━━━━━━━━━━━\n"
-        f"Status: <b>{status_line}</b>\n"
-        f"Validity: <b>{expiry_txt}</b>\n"
-        f"Last Order: {order_line}"
-    )
-    kb = InlineKeyboardMarkup([
-        [btn("💎 View Plans", "menu:home", style="primary")],
-        [btn("🔙 Back", "menu:home", style="danger")],
-    ])
-    sent = await send_html(context.bot, q.message.chat_id, msg, reply_markup=kb, context=context)
-    if sent:
-        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
 
 
 async def menu_howtobuy(q, context):
@@ -916,12 +888,12 @@ async def plan_view(q, context, pid: int):
         await reply_q(q, "❌ Plan not available", context=context)
         return
     await purge_previous_chat(context.bot, q.message.chat_id, context, keep_start_only=False)
-    price_num = int(round(float(plan["price"])))
+    price = int(round(float(plan["price"])))
     tpl = get_setting("default_plan_msg", DEFAULT_PLAN_MSG) or DEFAULT_PLAN_MSG
-    msg_text = (plan["plan_message"] or tpl).replace("{plan_name}", esc(plan["name"])).replace("{price}", str(price_num))
+    msg_text = (plan["plan_message"] or tpl).replace("{plan_name}", esc(plan["name"])).replace("{price}", str(price))
     kb = InlineKeyboardMarkup([
         [btn("💳 Pay Now (Secure UPI)", f"plan:pay:{pid}", style="danger")],
-        [btn("🔙 Back to Plans", "menu:home", style="danger")],
+        [btn("🔙 Back to Plans", "menu:home", style="primary")],
     ])
     sent = await send_html(context.bot, q.message.chat_id, msg_text, reply_markup=kb, context=context)
     if sent:
@@ -952,12 +924,7 @@ async def plan_pay(q, context, pid: int):
         [btn("🔙 Back to Plans", "menu:home", style="primary")],
     ])
     sent_qr = await context.bot.send_photo(
-        q.message.chat_id,
-        qr_buf,
-        caption=caption,
-        parse_mode="HTML",
-        reply_markup=kb,
-        protect_content=is_protected(),
+        q.message.chat_id, qr_buf, caption=caption, parse_mode="HTML", reply_markup=kb, protect_content=is_protected()
     )
     track_msg(context, sent_qr)
     schedule_purge(context.bot, q.message.chat_id, context, [sent_qr.message_id], kind="qr")
@@ -965,11 +932,6 @@ async def plan_pay(q, context, pid: int):
 
 async def verify_start(q, context, pid: int):
     await answer(q)
-    plan = fetch_plan(pid)
-    if not plan:
-        await reply_q(q, "❌ Plan not found", context=context)
-        return
-    await purge_previous_chat(context.bot, q.message.chat_id, context, keep_start_only=False)
     context.user_data["verify_plan_id"] = pid
     context.user_data["verify_state"] = "awaiting_proof"
     sent = await send_msg(
@@ -988,40 +950,33 @@ async def verify_handle_message(update: Update, context):
         return False
     msg = update.message
     user = msg.from_user
-    uid = user.id
-
     screenshot = msg.photo[-1].file_id if msg.photo else ""
     utr = (msg.caption or msg.text or "").strip()
     if not screenshot and (len(utr) < 6 or not re.fullmatch(r"[A-Za-z0-9_-]{6,40}", utr)):
         await reply_msg(update, "❌ Screenshot bhejein ya valid UTR (6+ chars) bhejein.", context=context)
         return True
-
-    pid = context.user_data.get("verify_plan_id")
-    plan = fetch_plan(pid) if pid else None
+    pid = context.user_data.pop("verify_plan_id", None)
     context.user_data.pop("verify_state", None)
-    context.user_data.pop("verify_plan_id", None)
+    plan = fetch_plan(pid) if pid else None
     if not plan:
-        await reply_msg(update, "❌ Plan no longer exists", context=context)
         return True
-
     con = db()
     try:
         con.execute(
             "INSERT INTO payments(user_id, username, plan_id, plan_name, amount, validity, screenshot_file_id, utr, status, created_at) "
             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
-            (uid, user.username or "", pid, plan["name"], float(plan["price"]), int(plan["validity_days"]), screenshot, utr, now_iso()),
+            (user.id, user.username or "", pid, plan["name"], float(plan["price"]), int(plan["validity_days"]), screenshot, utr, now_iso()),
         )
         payment_id = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
     finally:
         con.close()
 
-    mention = user_mention_html(uid, user.username or "", user.first_name or "")
     caption = (
         "💳 <b>NEW PAYMENT REQUEST</b>\n"
         "━━━━━━━━━━━━━━━\n"
         f"💎 Plan: <b>{esc(plan['name'])}</b>\n"
-        f"👤 User: {mention}\n"
-        f"🆔 ID: <code>{uid}</code>\n"
+        f"👤 User: <a href=\"tg://user?id={user.id}\">{esc(safe_name(user))}</a>\n"
+        f"🆔 ID: <code>{user.id}</code>\n"
         f"💰 Amount: ₹{float(plan['price']):g}\n"
         f"🧾 UTR: <code>{esc(utr or 'Screenshot only')}</code>\n"
         f"🧾 Payment ID: #{payment_id}"
@@ -1038,51 +993,10 @@ async def verify_handle_message(update: Update, context):
                 await send_html(context.bot, admin_id, caption, reply_markup=kb)
         except TelegramError as exc:
             logger.warning("admin notify %s failed: %s", admin_id, exc)
-
-    sent = await reply_msg(update, "✅ Payment verification submitted!\n⏳ Waiting for admin approval...", context=context)
+    sent = await reply_msg(update, "✅ Payment submitted! Waiting for admin approval...", context=context)
     if sent:
         schedule_purge(context.bot, msg.chat_id, context, [sent.message_id], kind="normal")
     return True
-
-
-async def start(update: Update, context):
-    if not update.message or not update.effective_user:
-        return
-    user = update.effective_user
-    if not check_rate_limit(user.id):
-        return
-    con = db()
-    try:
-        existing = con.execute("SELECT id FROM users WHERE id=?", (user.id,)).fetchone()
-    finally:
-        con.close()
-    register_user(user)
-    if existing is None:
-        mention = user_mention_html(user.id, user.username or "", user.first_name or "")
-        for admin_id in current_admin_ids():
-            try:
-                await send_html(
-                    context.bot,
-                    admin_id,
-                    f"🆕 <b>NEW USER JOINED</b>\n👤 {mention}\n🆔 <code>{user.id}</code>",
-                )
-            except TelegramError:
-                pass
-    if is_user_blocked(user.id):
-        await reply_msg(update, "⛔ You are permanently banned.", context=context)
-        return
-    await send_start_screen(context.bot, update.effective_chat.id, context)
-
-
-async def help_cmd(update: Update, context):
-    if not update.message:
-        return
-    msg = "/start — Main menu\n/help — Commands"
-    if admin_only(update):
-        msg += "\n/admin — Admin panel\n/admins — Admins list\n/done — Finish upload"
-    sent = await reply_msg(update, msg, context=context)
-    if sent:
-        schedule_purge(context.bot, update.effective_chat.id, context, [sent.message_id], kind="normal")
 
 
 async def admin_cmd(update: Update, context):
@@ -1090,48 +1004,6 @@ async def admin_cmd(update: Update, context):
         return
     await purge_previous_chat(context.bot, update.effective_chat.id, context, keep_start_only=False)
     await send_msg(context.bot, update.effective_chat.id, "👑 Admin Panel", reply_markup=admin_main_keyboard(), context=context)
-
-
-async def admins_cmd(update: Update, context):
-    if not update.message or not admin_only(update):
-        return
-    lines = ["👑 Bot Admins"] + [f"🆔 <code>{uid}</code>" for uid in sorted(current_admin_ids())]
-    await send_msg(context.bot, update.effective_chat.id, "\n".join(lines), reply_markup=admin_main_keyboard(), context=context)
-
-
-async def done_cmd(update: Update, context):
-    if not update.message:
-        return
-    state = context.user_data.get("_manual_state")
-    if state == "welcome_videos":
-        tmp = context.user_data.pop("wv_tmp", [])
-        set_setting("welcome_videos", json.dumps(tmp))
-        context.user_data.pop("_manual_state", None)
-        await reply_msg(update, f"✅ Saved {len(tmp)} welcome videos", context=context)
-    elif state == "demo_add":
-        count = context.user_data.pop("demo_count", 0)
-        context.user_data.pop("_manual_state", None)
-        await reply_msg(update, f"✅ Added {count} demo media", context=context)
-
-
-async def admin_dashboard(q, context):
-    await answer(q)
-    con = db()
-    try:
-        users = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
-        banned = con.execute("SELECT COUNT(*) AS c FROM users WHERE status='blocked'").fetchone()["c"]
-        revenue = con.execute("SELECT COALESCE(SUM(amount), 0) AS s FROM payments WHERE status='approved'").fetchone()["s"]
-    finally:
-        con.close()
-    msg = (
-        "📊 DASHBOARD\n"
-        f"👥 Users: {users} (🚫 Banned: {banned})\n"
-        f"💰 Revenue: ₹{float(revenue):.2f}\n"
-        f"🏦 UPI: <code>{esc(get_setting('upi_id'))}</code>\n"
-        f"⏱ Purge: {get_purge_delay('normal')}s / QR: {get_purge_delay('qr')}s\n"
-        f"🏪 Proof Channel: {esc(get_setting('proof_channel') or 'Not set')}"
-    )
-    await edit_msg(q, msg, reply_markup=back_kb("admin:menu"))
 
 
 async def admin_users_page(q, offset: int):
@@ -1162,6 +1034,7 @@ async def admin_pay_approve(q, context, pid: int):
     await answer(q)
     payment = fetch_payment(pid)
     if not payment or payment["status"] != "pending":
+        await answer(q, "Already processed", True)
         return
     uid = payment["user_id"]
     con = db()
@@ -1171,81 +1044,66 @@ async def admin_pay_approve(q, context, pid: int):
         con.execute("UPDATE payments SET status='approved', approved_at=? WHERE id=?", (now_iso(), pid))
     finally:
         con.close()
-
     plan = fetch_plan(payment["plan_id"])
     link = (plan["premium_link"] if plan and plan["premium_link"] else "") or (get_setting("premium_channel", "") or "")
     if link.startswith("@"):
         link = f"https://t.me/{link.lstrip('@')}"
     kb = InlineKeyboardMarkup([[btn("🔓 Join Premium Now", url=link, style="success")]]) if link else None
-    msg = f"🎉 <b>Purchase Approved!</b>\n💎 Pack: <b>{esc(payment['plan_name'])}</b>\n💰 Amount: ₹{float(payment['amount'] or 0):g}"
     try:
-        await send_html(context.bot, uid, msg, reply_markup=kb)
+        await send_html(context.bot, uid, f"🎉 <b>Purchase Approved!</b>\n💎 Pack: <b>{esc(payment['plan_name'])}</b>\n💰 Amount: ₹{float(payment['amount'] or 0):g}", reply_markup=kb)
     except TelegramError:
         pass
-    await send_proof_to_channel(context.bot, proof_text=f"✅ Verified · Pack: {payment['plan_name']} · ₹{float(payment['amount'] or 0):g}", photo_file_id=payment["screenshot_file_id"] or None)
+    await send_proof_to_channel(context.bot, f"✅ Verified · {payment['plan_name']} · ₹{float(payment['amount'] or 0):g}", payment["screenshot_file_id"] or None)
+    try:
+        await q.edit_message_reply_markup(reply_markup=InlineKeyboardMarkup([[btn("✅ APPROVED", "noop", style="success")]]))
+    except TelegramError:
+        pass
     await answer(q, "Approved ✅", True)
 
 
-async def backup_sqlite(q, context):
-    await answer(q, "Backing up...")
-    tmpdir = tempfile.mkdtemp(prefix="bbackup_")
-    dest = os.path.join(tmpdir, "next.sqlite")
-    src = db()
-    out = sqlite3.connect(dest)
-    try:
-        src.backup(out)
-    finally:
-        out.close()
-        src.close()
-    try:
-        with open(dest, "rb") as f:
-            await context.bot.send_document(q.message.chat_id, f, filename="next.sqlite", caption="💾 SQLite Backup")
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-
-
 async def export_database(q, context):
-    await answer(q, "Exporting...")
+    await answer(q, "Preparing...")
     tmp = tempfile.mkdtemp(prefix="bexport_")
     try:
         db_dest = os.path.join(tmp, "next.sqlite")
-        src = db()
-        out = sqlite3.connect(db_dest)
+        src, out = db(), sqlite3.connect(db_dest)
         try:
             src.backup(out)
         finally:
             out.close()
             src.close()
+        media_dir = os.path.join(tmp, "media")
+        os.makedirs(media_dir, exist_ok=True)
+        manifest, ok_c, fail_c, seen = [], 0, 0, set()
+        con = db()
+        try:
+            refs = [("demo", r["id"], r["file_id"], r["media_type"] or "doc") for r in con.execute("SELECT id, media_type, file_id FROM demo_media") if r["file_id"]]
+        finally:
+            con.close()
+        for kind, ref, fid, mtype in refs:
+            if fid in seen:
+                continue
+            seen.add(fid)
+            fname = f"{kind}_{ref}.bin"
+            try:
+                tg_file = await context.bot.get_file(fid)
+                await tg_file.download_to_drive(os.path.join(media_dir, fname))
+                manifest.append({"file_id": fid, "path": f"media/{fname}", "type": mtype})
+                ok_c += 1
+            except Exception:
+                fail_c += 1
+        with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         zip_path = os.path.join(tempfile.gettempdir(), f"export_{ts}.zip")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(db_dest, "next.sqlite")
+            for root, _, files in os.walk(tmp):
+                for fn in files:
+                    full = os.path.join(root, fn)
+                    zf.write(full, os.path.relpath(full, tmp))
         with open(zip_path, "rb") as f:
-            await context.bot.send_document(q.message.chat_id, f, filename=f"export_{ts}.zip", caption="📤 Export Complete")
+            await context.bot.send_document(q.message.chat_id, f, filename=f"export_{ts}.zip", caption=f"📤 Export Complete\n✅ Media: {ok_c} · ❌ Failed: {fail_c}")
         os.remove(zip_path)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-async def import_from_zip(update: Update, context, document):
-    tmp = tempfile.mkdtemp(prefix="bimport_")
-    try:
-        tg_file = await context.bot.get_file(document.file_id)
-        local = os.path.join(tmp, document.file_name or "import.bin")
-        await tg_file.download_to_drive(local)
-        if zipfile.is_zipfile(local):
-            with zipfile.ZipFile(local, "r") as zf:
-                zf.extractall(tmp)
-            candidates = [os.path.join(r, fn) for r, _, fns in os.walk(tmp) for fn in fns if fn.endswith(".sqlite")]
-            if not candidates:
-                await reply_msg(update, "❌ No SQLite file in ZIP", context=context)
-                return
-            new_db = candidates[0]
-        else:
-            new_db = local
-        shutil.copy2(new_db, DB_FILE)
-        init_db()
-        await reply_msg(update, "✅ Import complete", context=context)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1255,7 +1113,14 @@ async def handle_admin_callback(q, context, data: str):
         await answer(q)
         await edit_msg(q, "👑 Admin Panel", reply_markup=admin_main_keyboard())
     elif data == "admin:dashboard":
-        await admin_dashboard(q, context)
+        await answer(q)
+        con = db()
+        try:
+            users = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+            rev = con.execute("SELECT COALESCE(SUM(amount), 0) AS s FROM payments WHERE status='approved'").fetchone()["s"]
+        finally:
+            con.close()
+        await edit_msg(q, f"📊 Users: {users}\n💰 Revenue: ₹{float(rev):.2f}\n🏦 UPI: <code>{esc(get_setting('upi_id'))}</code>", reply_markup=back_kb("admin:menu"))
     elif data.startswith("admin:users:"):
         await admin_users_page(q, int(data.rsplit(":", 1)[1]))
     elif data.startswith("admin:user:"):
@@ -1264,71 +1129,105 @@ async def handle_admin_callback(q, context, data: str):
         await admin_users_page(q, int(off_s))
     elif data == "admin:plans":
         await answer(q)
+        kb = InlineKeyboardMarkup([
+            [btn("➕ Add Plan", "admin:plans:add", style="success")],
+            [btn("🔗 Change Plan Links", "admin:plans:links", style="primary")],
+            [btn("✏️ Edit / Delete Plans", "admin:plans:view", style="primary")],
+            [btn("🔙 Back", "admin:menu", style="primary")],
+        ])
+        await edit_msg(q, "💎 Plans Management", reply_markup=kb)
+    elif data == "admin:plans:links":
+        await answer(q)
         plans = fetch_all_plans()
-        rows = [
-            [
-                btn(f"{p['name']} — Link", f"admin:plan:link:{p['id']}", style="primary"),
+        rows = [[btn(f"🔗 {p['name']}", f"admin:plan:link:{p['id']}", style="primary")] for p in plans]
+        rows.append([btn("🔙 Back", "admin:plans", style="primary")])
+        await edit_msg(q, "🔗 Select a plan to update its buyer delivery link:", reply_markup=InlineKeyboardMarkup(rows))
+    elif data == "admin:plans:view":
+        await answer(q)
+        plans = fetch_all_plans()
+        rows = []
+        for p in plans:
+            rows.append([
+                btn(f"{p['name']} • ₹{float(p['price']):g}", f"admin:plan:view:{p['id']}", style="primary"),
                 btn("✏️ Edit", f"admin:plan:edit:{p['id']}", style="success"),
-            ]
-            for p in plans
-        ]
-        rows.append([btn("🔙 Back", "admin:menu", style="primary")])
-        await edit_msg(q, "💎 Plans & Delivery Links (tap Link or Edit)", reply_markup=InlineKeyboardMarkup(rows))
-    elif data.startswith("admin:plan:edit:"):
+                btn("🗑️", f"admin:plan:delete:{p['id']}", style="danger"),
+            ])
+        rows.append([btn("🔙 Back", "admin:plans", style="primary")])
+        await edit_msg(q, "📋 Edit or Delete Plans", reply_markup=InlineKeyboardMarkup(rows))
+    elif data.startswith("admin:plan:view:"):
         await answer(q)
         pid = int(data.rsplit(":", 1)[1])
         p = fetch_plan(pid)
         if not p:
-            await edit_msg(q, "❌ Plan not found", reply_markup=back_kb("admin:plans"))
             return
-        context.user_data["edit_plan_id"] = pid
-        context.user_data["_manual_state"] = "edit_plan_all"
-        await edit_msg(
-            q,
-            f"✏️ Edit Pack #{pid}\n"
-            f"Current: {p['name']} | ₹{float(p['price']):g} | {int(p['validity_days'])}d | {p['premium_link'] or '-'}\n\n"
-            "Send: Name | Price | Days(optional) | Link",
-            reply_markup=back_kb("admin:plans"),
+        msg = (
+            f"💎 {esc(p['name'])}\n"
+            f"💰 Price: ₹{float(p['price']):g}\n"
+            f"🔗 Buyer Link: <code>{esc(p['premium_link'] or '-')}</code>"
         )
+        kb = InlineKeyboardMarkup([
+            [btn("🔗 Change Link", f"admin:plan:link:{pid}", style="primary"), btn("✏️ Edit Details", f"admin:plan:edit:{pid}", style="success")],
+            [btn("🗑️ Delete Plan", f"admin:plan:delete:{pid}", style="danger")],
+            [btn("🔙 Back", "admin:plans:view", style="primary")],
+        ])
+        await edit_msg(q, msg, reply_markup=kb)
     elif data.startswith("admin:plan:link:"):
         await answer(q)
         pid = int(data.rsplit(":", 1)[1])
         p = fetch_plan(pid)
         context.user_data["edit_link_plan_id"] = pid
         context.user_data["_manual_state"] = "edit_plan_link_only"
-        await edit_msg(q, f"🔗 Pack: {p['name']}\nCurrent: {p['premium_link'] or '-'}\nSend new link:", reply_markup=back_kb("admin:plans"))
+        await edit_msg(q, f"🔗 Pack: {p['name']}\nCurrent Link: {p['premium_link'] or '-'}\nSend new buyer link:", reply_markup=back_kb("admin:plans:links"))
+    elif data.startswith("admin:plan:edit:"):
+        await answer(q)
+        pid = int(data.rsplit(":", 1)[1])
+        context.user_data["edit_plan_id"] = pid
+        context.user_data["_manual_state"] = "edit_plan_name"
+        await edit_msg(q, "📝 Send new Plan Name (or 'skip'):", reply_markup=back_kb("admin:plans:view"))
+    elif data.startswith("admin:plan:delete:"):
+        await answer(q, "Deleted", True)
+        pid = int(data.rsplit(":", 1)[1])
+        con = db()
+        try:
+            con.execute("DELETE FROM plans WHERE id=?", (pid,))
+        finally:
+            con.close()
+        plans = fetch_all_plans()
+        rows = [
+            [
+                btn(f"{p['name']} • ₹{float(p['price']):g}", f"admin:plan:view:{p['id']}", style="primary"),
+                btn("✏️ Edit", f"admin:plan:edit:{p['id']}", style="success"),
+                btn("🗑️", f"admin:plan:delete:{p['id']}", style="danger"),
+            ]
+            for p in plans
+        ]
+        rows.append([btn("🔙 Back", "admin:plans", style="primary")])
+        await edit_msg(q, "📋 Edit or Delete Plans", reply_markup=InlineKeyboardMarkup(rows))
+    elif data == "admin:plans:add":
+        await answer(q)
+        context.user_data["_manual_state"] = "plan_name"
+        await edit_msg(q, "📝 Send Plan Name:", reply_markup=back_kb("admin:plans"))
     elif data.startswith("admin:set:"):
         await answer(q)
         key = data.split(":", 2)[2]
         context.user_data["_manual_state"] = f"set:{key}"
         await edit_msg(q, f"📝 Send new value for {key}:", reply_markup=back_kb("admin:menu"))
-    elif data == "admin:proof:send":
-        await answer(q)
-        context.user_data["_manual_state"] = "proof_forward_input"
-        await edit_msg(q, "📤 Forward proof or send photo/text:", reply_markup=back_kb("admin:menu"))
-    elif data == "admin:protect":
-        await answer(q)
-        set_setting("protect_content", "0" if is_protected() else "1")
-        await edit_msg(q, f"🛡 Content Protection: {'ON' if is_protected() else 'OFF'}", reply_markup=back_kb("admin:menu"))
     elif data == "admin:db:export":
         await export_database(q, context)
-    elif data == "admin:db:import":
-        await answer(q)
-        context.user_data["_manual_state"] = "db_import"
-        await edit_msg(q, "📥 Send ZIP or SQLite file:", reply_markup=back_kb("admin:menu"))
-    elif data == "admin:db:backup":
-        await backup_sqlite(q, context)
     elif data.startswith("admin:pay:approve:"):
         await admin_pay_approve(q, context, int(data.rsplit(":", 1)[1]))
     elif data.startswith("admin:pay:reject:"):
         await answer(q)
         pid = int(data.rsplit(":", 1)[1])
-        con = db()
-        try:
-            con.execute("UPDATE payments SET status='rejected' WHERE id=?", (pid,))
-        finally:
-            con.close()
-        await answer(q, "Rejected", True)
+        payment = fetch_payment(pid)
+        if not payment or payment["status"] != "pending":
+            await answer(q, "Already processed", True)
+            return
+        context.user_data["reject_id"] = pid
+        context.user_data["reject_chat_id"] = q.message.chat_id
+        context.user_data["reject_msg_id"] = q.message.message_id
+        context.user_data["_manual_state"] = "reject_reason"
+        await send_msg(context.bot, q.message.chat_id, f"📝 Order #{pid} reject karne ki reason bhejein:", reply_markup=back_kb("admin:menu"), context=context)
     else:
         await answer(q)
 
@@ -1338,13 +1237,14 @@ async def callback(update: Update, context):
     if not q or not q.from_user:
         return
     data = q.data or ""
+    if data == "noop":
+        await answer(q)
+        return
     if not data.startswith("admin:") and is_user_blocked(q.from_user.id):
-        await answer(q, "⛔ Permanently banned", True)
+        await answer(q, "⛔ Blocked", True)
         return
     if data == "menu:home":
         await menu_home(q, context)
-    elif data == "menu:membership":
-        await menu_membership(q, context)
     elif data == "menu:howtobuy":
         await menu_howtobuy(q, context)
     elif data == "menu:support":
@@ -1373,60 +1273,99 @@ async def message_router(update: Update, context):
 
     state = context.user_data.get("_manual_state")
     if admin_only(update) and state:
-        text = (msg.text or "").strip()
-        context.user_data.pop("_manual_state", None)
+        text = (msg.text or msg.caption or "").strip()
         if state == "edit_plan_link_only":
             pid = context.user_data.pop("edit_link_plan_id", None)
+            context.user_data.pop("_manual_state", None)
             con = db()
             try:
                 con.execute("UPDATE plans SET premium_link=? WHERE id=?", (text, pid))
             finally:
                 con.close()
-            await reply_msg(update, "✅ Pack link updated", context=context)
-        elif state == "edit_plan_all":
-            pid = context.user_data.pop("edit_plan_id", None)
-            p = fetch_plan(pid) if pid else None
-            parts = [x.strip() for x in text.split("|")]
-            if not p or len(parts) < 2:
-                await reply_msg(update, "❌ Format: Name | Price | Days(optional) | Link", context=context)
-                return
-            new_name = parts[0] or p["name"]
-            try:
-                new_price = float(parts[1])
-            except ValueError:
-                await reply_msg(update, "❌ Invalid price", context=context)
-                return
-            if len(parts) >= 4:
-                days_raw, new_link = parts[2], parts[3]
-            elif len(parts) == 3:
-                if parts[2].isdigit():
-                    days_raw, new_link = parts[2], p["premium_link"] or ""
-                else:
-                    days_raw, new_link = str(p["validity_days"]), parts[2]
+            await reply_msg(update, "✅ Buyer delivery link updated", context=context)
+            return
+        if state in {"edit_plan_name", "edit_plan_price", "edit_plan_msg", "edit_plan_paymsg"}:
+            pid = context.user_data.get("edit_plan_id")
+            if text.lower() != "skip":
+                con = db()
+                try:
+                    if state == "edit_plan_name":
+                        con.execute("UPDATE plans SET name=? WHERE id=?", (text, pid))
+                    elif state == "edit_plan_price":
+                        con.execute("UPDATE plans SET price=? WHERE id=?", (float(text), pid))
+                    elif state == "edit_plan_msg":
+                        con.execute("UPDATE plans SET plan_message=? WHERE id=?", (text, pid))
+                    elif state == "edit_plan_paymsg":
+                        con.execute("UPDATE plans SET pay_message=? WHERE id=?", (text, pid))
+                finally:
+                    con.close()
+            nxt = {
+                "edit_plan_name": ("edit_plan_price", "💰 Send new Price (or 'skip'):"),
+                "edit_plan_price": ("edit_plan_msg", "📝 Send new Plan Message (or 'skip'):"),
+                "edit_plan_msg": ("edit_plan_paymsg", "💳 Send new Pay Message (or 'skip'):"),
+            }
+            if state in nxt:
+                context.user_data["_manual_state"], prompt = nxt[state]
+                await reply_msg(update, prompt, context=context)
             else:
-                days_raw, new_link = str(p["validity_days"]), p["premium_link"] or ""
-            try:
-                new_days = int(days_raw)
-            except ValueError:
-                new_days = int(p["validity_days"])
+                context.user_data.pop("_manual_state", None)
+                context.user_data.pop("edit_plan_id", None)
+                await reply_msg(update, "✅ Plan details updated", context=context)
+            return
+        if state == "plan_name":
+            context.user_data["new_plan_name"] = text
+            context.user_data["_manual_state"] = "plan_price"
+            await reply_msg(update, "💰 Send Plan Price:", context=context)
+            return
+        if state == "plan_price":
             con = db()
             try:
                 con.execute(
-                    "UPDATE plans SET name=?, price=?, validity_days=?, premium_link=? WHERE id=?",
-                    (new_name, new_price, new_days, new_link, pid),
+                    "INSERT INTO plans(name, price, validity_days, premium_link, plan_message, pay_message, enabled) VALUES(?, ?, ?, '', '', '', 1)",
+                    (context.user_data.pop("new_plan_name", "Plan"), float(text), LIFETIME_DAYS),
                 )
             finally:
                 con.close()
-            await reply_msg(update, f"✅ Pack #{pid} updated", context=context)
-        elif state.startswith("set:"):
+            context.user_data.pop("_manual_state", None)
+            await reply_msg(update, "✅ Plan added", context=context)
+            return
+        if state == "reject_reason":
+            pid = context.user_data.pop("reject_id", None)
+            r_chat = context.user_data.pop("reject_chat_id", None)
+            r_mid = context.user_data.pop("reject_msg_id", None)
+            context.user_data.pop("_manual_state", None)
+            reason = text or "Payment not verified"
+            payment = fetch_payment(pid) if pid else None
+            if payment and payment["status"] == "pending":
+                con = db()
+                try:
+                    con.execute("UPDATE payments SET status='rejected', rejection_reason=? WHERE id=?", (reason, pid))
+                finally:
+                    con.close()
+                try:
+                    await send_html(
+                        context.bot,
+                        payment["user_id"],
+                        f"❌ <b>Payment Rejected</b>\n🧾 Order: #{pid}\n📝 Reason: {esc(reason)}",
+                    )
+                except TelegramError:
+                    pass
+                if r_chat and r_mid:
+                    try:
+                        await context.bot.edit_message_reply_markup(
+                            r_chat, r_mid, reply_markup=InlineKeyboardMarkup([[btn("❌ REJECTED", "noop", style="danger")]])
+                        )
+                    except TelegramError:
+                        pass
+                await reply_msg(update, f"✅ Order #{pid} rejected with reason.", context=context)
+            return
+        if state.startswith("set:"):
             key = state.split(":", 1)[1]
+            context.user_data.pop("_manual_state", None)
             set_setting(key, text)
             await reply_msg(update, f"✅ Updated {key}", context=context)
-        elif state == "db_import" and msg.document:
-            await import_from_zip(update, context, msg.document)
-        elif state == "proof_forward_input":
-            ok = await send_proof_to_channel(context.bot, proof_text=text or "✅ Verified", photo_file_id=msg.photo[-1].file_id if msg.photo else None)
-            await reply_msg(update, "✅ Sent to proof channel" if ok else "⚠️ Check proof channel", context=context)
+            return
+        context.user_data.pop("_manual_state", None)
         return
 
     register_user(update.effective_user)
@@ -1441,10 +1380,7 @@ async def post_init(app: Application):
 def build_app() -> Application:
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
-    app.add_handler(CommandHandler("admins", admins_cmd))
-    app.add_handler(CommandHandler("done", done_cmd))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, message_router))
     return app
@@ -1452,6 +1388,9 @@ def build_app() -> Application:
 
 if __name__ == "__main__":
     init_db()
-    from web import start_web_server
-    threading.Thread(target=start_web_server, daemon=True).start()
+    try:
+        from web import start_web_server
+        threading.Thread(target=start_web_server, daemon=True).start()
+    except ImportError:
+        pass
     build_app().run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
