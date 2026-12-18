@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 import urllib.parse
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -17,6 +18,7 @@ import qrcode
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InputMediaVideo,
     Update,
 )
 from telegram.error import TelegramError
@@ -48,7 +50,6 @@ WELCOME_TEXT_DEFAULT = (
     "Select a pack below to view details and pay.\n"
     "⬇️ <b>Choose a plan below:</b>"
 )
-
 DEFAULT_PLAN_MSG = (
     "✨ <b>{plan_name}</b> ✨\n"
     "━━━━━━━━━━━━━━━\n"
@@ -56,7 +57,6 @@ DEFAULT_PLAN_MSG = (
     "━━━━━━━━━━━━━━━\n"
     "⬇️ <b>Tap below to pay &amp; get instant access!</b>"
 )
-
 DEFAULT_PAY_MSG = (
     "💳 <b>Scan &amp; Pay Securely ✨</b>\n"
     "━━━━━━━━━━━━━━━\n"
@@ -67,7 +67,6 @@ DEFAULT_PAY_MSG = (
     "✔️ <b>Amount ₹{price} fills automatically</b>\n"
     "📱 <b>After paying, tap Verify Payment &amp; send screenshot or UTR</b>"
 )
-
 DEFAULT_PROOF_TEMPLATE = (
     "✅ Payment verified · Sale #{payment_id}\n"
     "📦 Pack: {plan_name}\n"
@@ -111,6 +110,7 @@ PERMANENT_DEFAULTS = {
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
+_USER_LAST_ACTION: dict[int, float] = {}
 _PURGE_TASKS: dict[tuple[int, str], asyncio.Task] = {}
 
 
@@ -134,6 +134,15 @@ def esc(value) -> str:
 def user_mention_html(user_id: int, username: str = "", first_name: str = "") -> str:
     label = (first_name or "").strip() or (f"@{username.lstrip('@')}" if username else f"User {user_id}")
     return f'<a href="tg://user?id={int(user_id)}">{esc(label)}</a>'
+
+
+def mask_value(raw: str, keep_start: int = 2, keep_end: int = 3) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return "***"
+    if len(val) <= keep_start + keep_end:
+        return val[0] + "***" + val[-1]
+    return f"{val[:keep_start]}{'*' * (len(val) - keep_start - keep_end)}{val[-keep_end:]}"
 
 
 def get_setting(key: str, default=None):
@@ -230,6 +239,17 @@ def init_db():
                 created_at TEXT NOT NULL,
                 approved_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS broadcasts(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_type TEXT,
+                file_id TEXT,
+                text TEXT,
+                target TEXT,
+                created_at TEXT,
+                total INTEGER,
+                success INTEGER,
+                failed INTEGER
+            );
             CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
             CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
             CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
@@ -307,6 +327,15 @@ def register_user(user):
         con.close()
 
 
+def check_rate_limit(uid: int) -> bool:
+    now_ts = time.monotonic()
+    prev = _USER_LAST_ACTION.get(uid, 0.0)
+    if now_ts - prev < 1.0:
+        return False
+    _USER_LAST_ACTION[uid] = now_ts
+    return True
+
+
 def btn(text: str, callback_data=None, url=None, style=None):
     kwargs = {"text": text}
     if callback_data is not None:
@@ -321,11 +350,53 @@ def btn(text: str, callback_data=None, url=None, style=None):
     return InlineKeyboardButton(**kwargs)
 
 
+def back_kb(target: str = "admin:menu"):
+    return InlineKeyboardMarkup([[btn("🔙 Back", target, style="primary")]])
+
+
 def with_admin_edit_btn(kb: InlineKeyboardMarkup | None, fmt_key: str, user_id: int | None) -> InlineKeyboardMarkup | None:
     if not is_admin_id(user_id):
         return kb
     rows = [list(r) for r in kb.inline_keyboard] if kb else []
     rows.append([btn("✏️ Edit Format (Admin)", f"admin:fmt:{fmt_key}", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+
+def start_menu_keyboard(plans):
+    top_style = get_style("start_plan_style", "primary")
+    bot_style = get_style("start_bottom_style", "success")
+    rows = [[btn(f"💎 {p['name']}", f"plan:view:{p['id']}", style=top_style)] for p in plans]
+    rows.append([
+        btn("📖 How to Buy", "menu:howtobuy", style=bot_style),
+        btn("🆘 Support", "menu:support", style=bot_style),
+    ])
+    rows.append([btn("🎯 Proof of Delivery", "menu:proof", style=bot_style)])
+    return InlineKeyboardMarkup(rows)
+
+
+def admin_main_keyboard():
+    return InlineKeyboardMarkup([
+        [btn("📊 Dashboard", "admin:dashboard", style="success"), btn("💎 Plans & Links", "admin:plans", style="success")],
+        [btn("👥 All Users", "admin:users:0", style="primary"), btn("📤 Forward Proof", "admin:proof:send", style="primary")],
+        [btn("✏️ Edit Welcome Text", "admin:set:welcome_text", style="primary"), btn("✏️ Edit How to Buy", "admin:set:howtobuy_msg", style="primary")],
+        [btn("✏️ Edit Support Text", "admin:set:support_msg", style="primary"), btn("✏️ Edit Proof Menu", "admin:set:proof_msg", style="primary")],
+        [btn("🧾 Edit Proof Template", "admin:set:proof_template", style="primary"), btn("🏦 Edit UPI ID", "admin:set:upi_id", style="primary")],
+        [btn("📝 Edit Plan Default", "admin:set:default_plan_msg", style="primary"), btn("💳 Edit Pay Default", "admin:set:default_pay_msg", style="primary")],
+        [btn("📢 Broadcast", "admin:broadcast", style="primary"), btn("🎨 Button Colours", "admin:colors", style="primary")],
+        [btn("⏱ Purge Delay (1m)", "admin:set:purge_delay_sec", style="primary"), btn("💳 QR Purge (10m)", "admin:set:qr_purge_delay_sec", style="primary")],
+        [btn("⚙️ Bot Settings", "admin:settings", style="primary"), btn("🖼️ Welcome Media", "admin:welcome", style="primary")],
+        [btn("🎬 Demo Media", "admin:demo", style="danger"), btn("🛡 Content Protection", "admin:protect", style="primary")],
+        [btn("📤 Export DB+Media", "admin:db:export", style="success"), btn("📥 Import DB+Media", "admin:db:import", style="danger")],
+        [btn("💾 Backup SQLite", "admin:db:backup", style="primary")],
+    ])
+
+
+def post_approval_plans_keyboard(plans, join_url: str = ""):
+    rows = []
+    if join_url:
+        rows.append([btn("🔓 Join Pack Channel", url=join_url, style="success")])
+    for p in plans:
+        rows.append([btn(f"🛒 Buy {p['name']}", f"plan:view:{p['id']}", style="primary")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -359,33 +430,6 @@ def fetch_payment(pid: int):
         return con.execute("SELECT * FROM payments WHERE id=?", (pid,)).fetchone()
     finally:
         con.close()
-
-
-def start_menu_keyboard(plans):
-    bot_style = get_style("start_bottom_style", "success")
-    style_cycle = ["success", "success", "success", "danger", "danger", "primary", "primary", "primary"]
-    rows = []
-    for idx, p in enumerate(plans):
-        row_style = style_cycle[idx] if idx < len(style_cycle) else get_style("start_plan_style", "primary")
-        rows.append([btn(f"💎 {p['name']}", f"plan:view:{p['id']}", style=row_style)])
-    rows.append([
-        btn("📖 How to Buy", "menu:howtobuy", style="success"),
-        btn("🆘 Support", "menu:support", style="success"),
-    ])
-    rows.append([
-        btn("🎯 Proof", "menu:proof", style="primary"),
-        btn("🎬 Demo [ONLY]", "menu:demo", style=bot_style),
-    ])
-    return InlineKeyboardMarkup(rows)
-
-
-def post_approval_plans_keyboard(plans, join_url: str = ""):
-    rows = []
-    if join_url:
-        rows.append([btn("🔓 Join Pack Channel", url=join_url, style="success")])
-    for p in plans:
-        rows.append([btn(f"🛒 Buy {p['name']}", f"plan:view:{p['id']}", style="primary")])
-    return InlineKeyboardMarkup(rows)
 
 
 def track_msg(context, sent_msg, is_start: bool = False):
@@ -462,14 +506,66 @@ async def send_start_screen(bot, chat_id: int, context):
     await purge_previous_chat(bot, chat_id, context, keep_start_only=False)
     plans = fetch_enabled_plans()
     text = get_setting("welcome_text", WELCOME_TEXT_DEFAULT) or WELCOME_TEXT_DEFAULT
+    protect = is_protected()
+    current_ids: list[int] = []
+
+    welcome_image = (get_setting("welcome_image", "") or "").strip()
+    if welcome_image:
+        try:
+            img_msg = await bot.send_photo(chat_id, welcome_image, protect_content=protect, has_spoiler=True)
+            track_msg(context, img_msg)
+            current_ids.append(img_msg.message_id)
+        except TelegramError:
+            pass
+
+    welcome_videos_raw = get_setting("welcome_videos", "[]") or "[]"
+    try:
+        vids = [v for v in json.loads(welcome_videos_raw) if v][:10]
+    except Exception:
+        vids = []
+    if vids:
+        try:
+            vid_msgs = await bot.send_media_group(chat_id, media=[InputMediaVideo(v, has_spoiler=True) for v in vids], protect_content=protect)
+            for m in vid_msgs:
+                track_msg(context, m)
+                current_ids.append(m.message_id)
+        except TelegramError:
+            pass
+
     kb = with_admin_edit_btn(start_menu_keyboard(plans), "welcome_text", chat_id)
-    return await send_html(bot, chat_id, text, reply_markup=kb, context=context, is_start=True)
+    main_msg = await send_html(bot, chat_id, text, reply_markup=kb, context=context, is_start=True)
+    if main_msg:
+        current_ids.append(main_msg.message_id)
+    extra_ids = [mid for mid in current_ids if main_msg is None or mid != main_msg.message_id]
+    schedule_purge(bot, chat_id, context, extra_ids, kind="normal")
+    return main_msg
+
+
+async def send_proof_to_channel(bot, proof_text: str, photo_file_id: str | None = None):
+    proof = (get_setting("proof_channel", "") or "").strip()
+    if not proof:
+        return False
+    target = proof
+    if proof.startswith(("https://t.me/", "t.me/")):
+        slug = proof.rstrip("/").split("/")[-1]
+        target = slug if slug.startswith("+") else "@" + slug
+    try:
+        if photo_file_id:
+            await bot.send_photo(target, photo_file_id, caption=proof_text, parse_mode="HTML")
+        else:
+            await bot.send_message(target, proof_text, parse_mode="HTML", disable_web_page_preview=True)
+        return True
+    except TelegramError as exc:
+        logger.warning("proof channel send failed: %s", exc)
+        return False
 
 
 async def start(update: Update, context):
     if not update.message or not update.effective_user:
         return
     user = update.effective_user
+    if not check_rate_limit(user.id):
+        return
     con = db()
     try:
         existing = con.execute("SELECT id FROM users WHERE id=?", (user.id,)).fetchone()
@@ -489,6 +585,48 @@ async def start(update: Update, context):
     await send_start_screen(context.bot, update.effective_chat.id, context)
 
 
+async def help_cmd(update: Update, context):
+    if not update.message:
+        return
+    txt = "/start — Main menu\n/help — Commands"
+    if admin_only(update):
+        txt += "\n/admin — Admin panel\n/admins — Admins list\n/done — Finish upload"
+    sent = await send_html(context.bot, update.effective_chat.id, esc(txt), context=context)
+    if sent:
+        schedule_purge(context.bot, update.effective_chat.id, context, [sent.message_id], kind="normal")
+
+
+async def admins_cmd(update: Update, context):
+    if not update.message or not admin_only(update):
+        return
+    lines = ["👑 <b>Bot Admins</b>"] + [f"🆔 <code>{uid}</code>" for uid in sorted(current_admin_ids())]
+    await send_html(context.bot, update.effective_chat.id, "\n".join(lines), reply_markup=back_kb("admin:menu"), context=context)
+
+
+async def done_cmd(update: Update, context):
+    if not update.message or not admin_only(update):
+        return
+    state = context.user_data.pop("_manual_state", None)
+    if state == "welcome_videos":
+        vids = context.user_data.pop("wv_tmp", [])
+        set_setting("welcome_videos", json.dumps(vids))
+        await send_html(context.bot, update.effective_chat.id, f"✅ Saved {len(vids)} welcome videos")
+    elif state == "demo_add":
+        cnt = context.user_data.pop("demo_count", 0)
+        await send_html(context.bot, update.effective_chat.id, f"✅ Added {cnt} demo items")
+
+
+async def admin_cmd(update: Update, context):
+    if not update.message or not update.effective_user:
+        return
+    uid = update.effective_user.id
+    if not is_admin_id(uid):
+        await update.message.reply_text(f"⛔ Access denied. Your ID: {uid}")
+        return
+    await purge_previous_chat(context.bot, update.effective_chat.id, context, keep_start_only=False)
+    await send_html(context.bot, update.effective_chat.id, "👑 <b>Admin Panel</b>", reply_markup=admin_main_keyboard(), context=context)
+
+
 async def menu_membership(q, context):
     await q.answer()
     uid = q.from_user.id
@@ -498,24 +636,21 @@ async def menu_membership(q, context):
         last_pay = con.execute("SELECT * FROM payments WHERE user_id=? ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
     finally:
         con.close()
-
     active = False
     if user and user["premium_until"]:
         try:
             active = datetime.fromisoformat(user["premium_until"]) > datetime.now(timezone.utc)
         except Exception:
             pass
-
     rows = []
     if last_pay and last_pay["status"] == "pending":
         rows.append([btn("✅ I have paid", f"plan:verify:{last_pay['plan_id']}", style="success")])
     rows.append([btn("💎 View plans", "menu:home", style="primary")])
     rows.append([btn("❌ Cancel", "menu:home", style="danger")])
-    status = "👑 Active" if active else "🆓 Free"
     sent = await send_html(
         context.bot,
         q.message.chat_id,
-        f"🎟 <b>My Membership</b>\nStatus: <b>{status}</b>",
+        f"🎟 <b>My Membership</b>\nStatus: <b>{'👑 Active' if active else '🆓 Free'}</b>",
         reply_markup=InlineKeyboardMarkup(rows),
         context=context,
     )
@@ -563,12 +698,7 @@ async def plan_pay(q, context, pid: int):
     ])
     kb = with_admin_edit_btn(kb, f"pay_msg:{pid}", q.from_user.id)
     sent_qr = await context.bot.send_photo(
-        q.message.chat_id,
-        qr_buf,
-        caption=caption,
-        parse_mode="HTML",
-        reply_markup=kb,
-        protect_content=is_protected(),
+        q.message.chat_id, qr_buf, caption=caption, parse_mode="HTML", reply_markup=kb, protect_content=is_protected()
     )
     track_msg(context, sent_qr)
     schedule_purge(context.bot, q.message.chat_id, context, [sent_qr.message_id], kind="qr")
@@ -582,7 +712,7 @@ async def verify_start(q, context, pid: int):
         context.bot,
         q.message.chat_id,
         "📱 Payment <b>screenshot</b> OR <b>UTR</b> bhejein (dono mein se koi ek kaafi hai).",
-        reply_markup=InlineKeyboardMarkup([[btn("🔙 Back", "menu:home", style="primary")]]),
+        reply_markup=back_kb("menu:home"),
         context=context,
     )
     if sent:
@@ -614,7 +744,6 @@ async def verify_handle_message(update: Update, context):
         payment_id = con.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
     finally:
         con.close()
-
     mention = user_mention_html(user.id, user.username or "", user.first_name or "")
     caption = (
         "💳 <b>NEW PAYMENT REQUEST</b>\n"
@@ -655,7 +784,6 @@ async def admin_pay_approve(q, context, pid: int):
         con.execute("UPDATE payments SET status='approved', approved_at=? WHERE id=?", (now_iso(), pid))
     finally:
         con.close()
-
     plan = fetch_plan(payment["plan_id"])
     link = (plan["premium_link"] if plan and plan["premium_link"] else "") or (get_setting("premium_channel", "") or "")
     if link.startswith("@"):
@@ -671,7 +799,37 @@ async def admin_pay_approve(q, context, pid: int):
         await send_html(context.bot, uid, slip, reply_markup=kb)
     except TelegramError:
         pass
+    tpl = get_setting("proof_template", DEFAULT_PROOF_TEMPLATE) or DEFAULT_PROOF_TEMPLATE
+    proof_txt = tpl.format(
+        payment_id=pid,
+        plan_name=esc(payment["plan_name"]),
+        amount=f"{float(payment['amount'] or 0):g}",
+        validity_label="Lifetime",
+        masked_user=mask_value(str(uid)),
+        masked_utr=mask_value(payment["utr"] or ""),
+        order_code=f"ORD{pid}",
+        date_str=datetime.now(timezone.utc).strftime("%d %b %Y"),
+        bot_mention=f"@{context.bot.username}" if context.bot.username else "Bot",
+    )
+    await send_proof_to_channel(context.bot, esc(proof_txt), payment["screenshot_file_id"] or None)
     await q.answer("Approved ✅", show_alert=True)
+
+
+async def backup_sqlite(q, context):
+    await q.answer("Backing up...")
+    tmp = tempfile.mkdtemp(prefix="bbackup_")
+    dest = os.path.join(tmp, "next.sqlite")
+    src, out = db(), sqlite3.connect(dest)
+    try:
+        src.backup(out)
+    finally:
+        out.close()
+        src.close()
+    try:
+        with open(dest, "rb") as f:
+            await context.bot.send_document(q.message.chat_id, f, filename="next.sqlite", caption="💾 SQLite Backup")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 async def export_database(q, context):
@@ -679,8 +837,7 @@ async def export_database(q, context):
     tmp = tempfile.mkdtemp(prefix="bexport_")
     try:
         db_dest = os.path.join(tmp, "next.sqlite")
-        src = db()
-        out = sqlite3.connect(db_dest)
+        src, out = db(), sqlite3.connect(db_dest)
         try:
             src.backup(out)
         finally:
@@ -788,10 +945,7 @@ async def import_from_zip(update: Update, context, document):
                 con = db()
                 try:
                     for p in data.get("plans") or []:
-                        con.execute(
-                            "UPDATE plans SET plan_message=?, pay_message=? WHERE id=?",
-                            (p.get("plan_message", ""), p.get("pay_message", ""), p.get("id")),
-                        )
+                        con.execute("UPDATE plans SET plan_message=?, pay_message=? WHERE id=?", (p.get("plan_message", ""), p.get("pay_message", ""), p.get("id")))
                 finally:
                     con.close()
         else:
@@ -802,17 +956,161 @@ async def import_from_zip(update: Update, context, document):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-async def admin_cmd(update: Update, context):
-    if not update.message or not admin_only(update):
-        return
-    plans = fetch_all_plans()
-    rows = [[btn(f"🔗 {p['name']}", f"admin:plan:link:{p['id']}", style="primary")] for p in plans]
-    rows.append([
-        btn("👥 All Users", "admin:users:0", style="primary"),
-        btn("📤 Export DB+Media", "admin:db:export", style="success"),
-    ])
-    rows.append([btn("📥 Import ZIP", "admin:db:import", style="danger")])
-    await send_html(context.bot, update.effective_chat.id, "👑 <b>Admin Panel</b>", reply_markup=InlineKeyboardMarkup(rows), context=context)
+async def admin_users_page(q, offset: int):
+    await q.answer()
+    con = db()
+    try:
+        rows = con.execute("SELECT id, username, first_name, status FROM users ORDER BY id DESC LIMIT 8 OFFSET ?", (offset,)).fetchall()
+        total = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+    finally:
+        con.close()
+    kb_rows = []
+    for r in rows:
+        is_ban = (r["status"] or "active") == "blocked"
+        lbl = f"{'Unban' if is_ban else 'Ban'} {r['id']} ({r['first_name'] or r['username'] or 'User'})"
+        kb_rows.append([btn(lbl[:60], f"admin:user:{'unban' if is_ban else 'ban'}:{r['id']}:{offset}", style="danger" if not is_ban else "success")])
+    nav = []
+    if offset > 0:
+        nav.append(btn("⬅️ Prev", f"admin:users:{max(0, offset - 8)}", style="primary"))
+    if offset + 8 < total:
+        nav.append(btn("Next ➡️", f"admin:users:{offset + 8}", style="primary"))
+    if nav:
+        kb_rows.append(nav)
+    kb_rows.append([btn("🔙 Back", "admin:menu", style="primary")])
+    await q.edit_message_text(f"👥 All Users ({offset + 1}-{min(offset + 8, total)} / {total})", reply_markup=InlineKeyboardMarkup(kb_rows))
+
+
+async def handle_admin_callback(q, context, data: str):
+    if data == "admin:menu":
+        await q.answer()
+        await q.edit_message_text("👑 Admin Panel", reply_markup=admin_main_keyboard())
+    elif data == "admin:dashboard":
+        await q.answer()
+        con = db()
+        try:
+            users = con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+            banned = con.execute("SELECT COUNT(*) AS c FROM users WHERE status='blocked'").fetchone()["c"]
+            rev = con.execute("SELECT COALESCE(SUM(amount), 0) AS s FROM payments WHERE status='approved'").fetchone()["s"]
+        finally:
+            con.close()
+        txt = (
+            f"📊 DASHBOARD\nUsers: {users} (🚫 Banned: {banned})\nRevenue: ₹{float(rev):.2f}\n"
+            f"UPI: {get_setting('upi_id')}\nPurge: {get_purge_delay('normal')}s / QR: {get_purge_delay('qr')}s\n"
+            f"Proof Channel: {get_setting('proof_channel') or 'Not set'}"
+        )
+        await q.edit_message_text(txt, reply_markup=back_kb("admin:menu"))
+    elif data.startswith("admin:users:"):
+        await admin_users_page(q, int(data.rsplit(":", 1)[1]))
+    elif data.startswith("admin:user:"):
+        _, _, action, uid_s, off_s = data.split(":")
+        set_user_ban(int(uid_s), action == "ban")
+        await admin_users_page(q, int(off_s))
+    elif data == "admin:plans":
+        await q.answer()
+        plans = fetch_all_plans()
+        rows = [[btn(f"{p['name']} — Link", f"admin:plan:link:{p['id']}", style="primary")] for p in plans]
+        rows.append([btn("🔙 Back", "admin:menu", style="primary")])
+        await q.edit_message_text("💎 Plans & Delivery Links", reply_markup=InlineKeyboardMarkup(rows))
+    elif data.startswith("admin:plan:link:"):
+        await q.answer()
+        pid = int(data.rsplit(":", 1)[1])
+        p = fetch_plan(pid)
+        context.user_data["edit_link_plan_id"] = pid
+        context.user_data["_manual_state"] = "edit_plan_link_only"
+        await q.edit_message_text(f"🔗 Pack: {p['name']}\nCurrent: {p['premium_link'] or '-'}\nSend new link:", reply_markup=back_kb("admin:plans"))
+    elif data.startswith("admin:set:"):
+        await q.answer()
+        key = data.split(":", 2)[2]
+        context.user_data["_manual_state"] = f"set:{key}"
+        await q.edit_message_text(f"📝 Send new value for {key}:", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:colors":
+        await q.answer()
+        kb = InlineKeyboardMarkup([
+            [btn("Plan Blue", "admin:color:plan:primary", style="primary"), btn("Plan Green", "admin:color:plan:success", style="success"), btn("Plan Red", "admin:color:plan:danger", style="danger")],
+            [btn("Bot Green", "admin:color:bot:success", style="success"), btn("Bot Blue", "admin:color:bot:primary", style="primary")],
+            [btn("🔙 Back", "admin:menu", style="primary")],
+        ])
+        await q.edit_message_text("🎨 Button Colours", reply_markup=kb)
+    elif data.startswith("admin:color:"):
+        _, _, grp, col = data.split(":")
+        set_setting("start_plan_style" if grp == "plan" else "start_bottom_style", col)
+        await q.answer("Updated", show_alert=True)
+    elif data == "admin:settings":
+        await q.answer()
+        kb = InlineKeyboardMarkup([
+            [btn("Set Proof Channel", "admin:set:proof_channel", style="primary"), btn("Set Premium Channel", "admin:set:premium_channel", style="primary")],
+            [btn("Set Support ID", "admin:set:support_id", style="primary"), btn("Add Extra Admins", "admin:set:extra_admins", style="primary")],
+            [btn("🔙 Back", "admin:menu", style="primary")],
+        ])
+        await q.edit_message_text("⚙️ Bot Settings", reply_markup=kb)
+    elif data == "admin:welcome":
+        await q.answer()
+        kb = InlineKeyboardMarkup([
+            [btn("Set Welcome Image", "admin:set:welcome_image", style="primary")],
+            [btn("Upload Welcome Videos (/done)", "admin:wv:start", style="success")],
+            [btn("🔙 Back", "admin:menu", style="primary")],
+        ])
+        await q.edit_message_text("🖼️ Welcome Media", reply_markup=kb)
+    elif data == "admin:wv:start":
+        await q.answer()
+        context.user_data["wv_tmp"] = []
+        context.user_data["_manual_state"] = "welcome_videos"
+        await q.edit_message_text("Send videos one by one, then /done", reply_markup=back_kb("admin:welcome"))
+    elif data == "admin:demo":
+        await q.answer()
+        context.user_data["demo_count"] = 0
+        context.user_data["_manual_state"] = "demo_add"
+        await q.edit_message_text("Send demo media one by one, then /done", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:broadcast":
+        await q.answer()
+        context.user_data["_manual_state"] = "broadcast_text"
+        await q.edit_message_text("📢 Send broadcast text:", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:proof:send":
+        await q.answer()
+        context.user_data["_manual_state"] = "proof_forward_input"
+        await q.edit_message_text("📤 Send proof text or photo:", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:protect":
+        await q.answer()
+        set_setting("protect_content", "0" if is_protected() else "1")
+        await q.edit_message_text(f"🛡 Content Protection: {'ON' if is_protected() else 'OFF'}", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:db:export":
+        await export_database(q, context)
+    elif data == "admin:db:import":
+        await q.answer()
+        context.user_data["_manual_state"] = "db_import"
+        await q.edit_message_text("📥 Send ZIP or SQLite file:", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:db:backup":
+        await backup_sqlite(q, context)
+    elif data.startswith("admin:fmt:"):
+        fmt_key = data.split("admin:fmt:", 1)[1]
+        context.user_data["_manual_state"] = f"edit_fmt:{fmt_key}"
+        if fmt_key.startswith(("plan_msg:", "pay_msg:")):
+            kind, pid_s = fmt_key.split(":", 1)
+            p = fetch_plan(int(pid_s))
+            col = "plan_message" if kind == "plan_msg" else "pay_message"
+            cur = (p[col] if p and p[col] else "") or get_setting("default_plan_msg" if kind == "plan_msg" else "default_pay_msg", "")
+            title = f"{p['name'] if p else 'Plan'} ({kind})"
+        else:
+            cur = get_setting(fmt_key, "") or ""
+            title = FORMAT_LABELS.get(fmt_key, fmt_key)
+        await q.answer()
+        await q.message.reply_text(
+            f"✏️ <b>Edit Format: {esc(title)}</b>\n\n<pre>{esc(cur)}</pre>\n\nSend HTML text or <code>reset</code>:",
+            parse_mode="HTML",
+            reply_markup=back_kb("admin:menu"),
+        )
+    elif data.startswith("admin:pay:approve:"):
+        await admin_pay_approve(q, context, int(data.rsplit(":", 1)[1]))
+    elif data.startswith("admin:pay:reject:"):
+        pid = int(data.rsplit(":", 1)[1])
+        con = db()
+        try:
+            con.execute("UPDATE payments SET status='rejected' WHERE id=?", (pid,))
+        finally:
+            con.close()
+        await q.answer("Rejected", show_alert=True)
+    else:
+        await q.answer()
 
 
 async def callback(update: Update, context):
@@ -828,14 +1126,11 @@ async def callback(update: Update, context):
         await send_start_screen(context.bot, q.message.chat_id, context)
     elif data == "menu:membership":
         await menu_membership(q, context)
-    elif data in {"menu:howtobuy", "menu:support", "menu:proof", "menu:demo"}:
+    elif data in {"menu:howtobuy", "menu:support", "menu:proof"}:
         await q.answer()
         key_map = {"menu:howtobuy": "howtobuy_msg", "menu:support": "support_msg", "menu:proof": "proof_msg"}
-        txt = get_setting(key_map.get(data, "howtobuy_msg"), "Demo")
-        kb = InlineKeyboardMarkup([[btn("🔙 Back", "menu:home", style="primary")]])
-        if data in key_map:
-            kb = with_admin_edit_btn(kb, key_map[data], q.from_user.id)
-        sent = await send_html(context.bot, q.message.chat_id, esc(txt), reply_markup=kb, context=context)
+        kb = with_admin_edit_btn(back_kb("menu:home"), key_map[data], q.from_user.id)
+        sent = await send_html(context.bot, q.message.chat_id, esc(get_setting(key_map[data], "")), reply_markup=kb, context=context)
         if sent:
             schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
     elif data.startswith("plan:view:"):
@@ -845,58 +1140,7 @@ async def callback(update: Update, context):
     elif data.startswith("plan:verify:"):
         await verify_start(q, context, int(data.rsplit(":", 1)[1]))
     elif data.startswith("admin:") and admin_only(update):
-        if data == "admin:db:export":
-            await export_database(q, context)
-        elif data == "admin:db:import":
-            await q.answer()
-            context.user_data["_manual_state"] = "db_import"
-            await q.edit_message_text("📥 Send ZIP or SQLite file:")
-        elif data.startswith("admin:fmt:"):
-            fmt_key = data.split("admin:fmt:", 1)[1]
-            context.user_data["_manual_state"] = f"edit_fmt:{fmt_key}"
-            if fmt_key.startswith(("plan_msg:", "pay_msg:")):
-                kind, pid_s = fmt_key.split(":", 1)
-                p = fetch_plan(int(pid_s))
-                col = "plan_message" if kind == "plan_msg" else "pay_message"
-                current_val = (p[col] if p and p[col] else "") or get_setting("default_plan_msg" if kind == "plan_msg" else "default_pay_msg", "")
-                title = f"{p['name'] if p else 'Plan'} ({kind})"
-            else:
-                current_val = get_setting(fmt_key, "") or ""
-                title = FORMAT_LABELS.get(fmt_key, fmt_key)
-            await q.answer()
-            await q.message.reply_text(
-                f"✏️ <b>Edit Format: {esc(title)}</b>\n\n<pre>{esc(current_val)}</pre>\n\nSend new HTML text or <code>reset</code>:",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([[btn("❌ Cancel", "menu:home", style="danger")]]),
-            )
-        elif data.startswith("admin:pay:approve:"):
-            await admin_pay_approve(q, context, int(data.rsplit(":", 1)[1]))
-        elif data.startswith("admin:pay:reject:"):
-            pid = int(data.rsplit(":", 1)[1])
-            con = db()
-            try:
-                con.execute("UPDATE payments SET status='rejected' WHERE id=?", (pid,))
-            finally:
-                con.close()
-            await q.answer("Rejected", show_alert=True)
-        elif data.startswith("admin:users:"):
-            off = int(data.rsplit(":", 1)[1])
-            con = db()
-            try:
-                rows = con.execute("SELECT id, first_name, status FROM users ORDER BY id DESC LIMIT 8 OFFSET ?", (off,)).fetchall()
-            finally:
-                con.close()
-            kb = [[btn(f"{'Unban' if r['status']=='blocked' else 'Ban'} {r['id']}", f"admin:user:{'unban' if r['status']=='blocked' else 'ban'}:{r['id']}:{off}", style="danger" if r['status']!='blocked' else "success")] for r in rows]
-            kb.append([btn("🔙 Back", "menu:home", style="primary")])
-            await q.edit_message_text("👥 Users", reply_markup=InlineKeyboardMarkup(kb))
-        elif data.startswith("admin:user:"):
-            _, _, action, uid_s, _ = data.split(":")
-            set_user_ban(int(uid_s), action == "ban")
-            await q.answer("Updated", show_alert=True)
-        elif data.startswith("admin:plan:link:"):
-            context.user_data["edit_link_plan_id"] = int(data.rsplit(":", 1)[1])
-            context.user_data["_manual_state"] = "edit_plan_link"
-            await q.edit_message_text("Send new delivery link:")
+        await handle_admin_callback(q, context, data)
 
 
 async def message_router(update: Update, context):
@@ -908,21 +1152,38 @@ async def message_router(update: Update, context):
             return
     state = context.user_data.get("_manual_state") or ""
     if admin_only(update) and state:
-        context.user_data.pop("_manual_state", None)
-        if state == "edit_plan_link":
-            pid = context.user_data.pop("edit_link_plan_id", None)
-            link = (msg.text or "").strip()
+        if state == "welcome_videos" and msg.video:
+            context.user_data.setdefault("wv_tmp", []).append(msg.video.file_id)
+            return
+        if state == "demo_add" and (msg.video or msg.photo or msg.document):
+            fid = msg.video.file_id if msg.video else (msg.photo[-1].file_id if msg.photo else msg.document.file_id)
+            mtype = "video" if msg.video else ("photo" if msg.photo else "doc")
             con = db()
             try:
-                con.execute("UPDATE plans SET premium_link=? WHERE id=?", (link, pid))
+                con.execute("INSERT INTO demo_media(media_type, file_id) VALUES(?, ?)", (mtype, fid))
+            finally:
+                con.close()
+            context.user_data["demo_count"] = context.user_data.get("demo_count", 0) + 1
+            return
+
+        context.user_data.pop("_manual_state", None)
+        text = (msg.text or msg.caption or "").strip()
+        if state == "edit_plan_link_only":
+            pid = context.user_data.pop("edit_link_plan_id", None)
+            con = db()
+            try:
+                con.execute("UPDATE plans SET premium_link=? WHERE id=?", (text, pid))
             finally:
                 con.close()
             await send_html(context.bot, update.effective_chat.id, "✅ Pack link updated")
+        elif state.startswith("set:"):
+            key = state.split(":", 1)[1]
+            val = msg.photo[-1].file_id if (key == "welcome_image" and msg.photo) else text
+            set_setting(key, val)
+            await send_html(context.bot, update.effective_chat.id, f"✅ Updated <b>{esc(key)}</b>")
         elif state.startswith("edit_fmt:"):
             fmt_key = state.split("edit_fmt:", 1)[1]
-            new_text = (msg.text or "").strip()
-            if new_text.lower() == "reset":
-                new_text = "" if fmt_key.startswith(("plan_msg:", "pay_msg:")) else PERMANENT_DEFAULTS.get(fmt_key, "")
+            new_text = "" if (text.lower() == "reset" and fmt_key.startswith(("plan_msg:", "pay_msg:"))) else (PERMANENT_DEFAULTS.get(fmt_key, "") if text.lower() == "reset" else text)
             if fmt_key.startswith(("plan_msg:", "pay_msg:")):
                 kind, pid_s = fmt_key.split(":", 1)
                 col = "plan_message" if kind == "plan_msg" else "pay_message"
@@ -936,6 +1197,24 @@ async def message_router(update: Update, context):
             await send_html(context.bot, update.effective_chat.id, f"✅ Format updated for <b>{esc(fmt_key)}</b>")
         elif state == "db_import" and msg.document:
             await import_from_zip(update, context, msg.document)
+        elif state == "proof_forward_input":
+            photo = msg.photo[-1].file_id if msg.photo else None
+            ok = await send_proof_to_channel(context.bot, esc(text or "✅ Verified"), photo)
+            await send_html(context.bot, update.effective_chat.id, "✅ Sent to proof channel" if ok else "⚠️ Set proof channel first")
+        elif state == "broadcast_text" and text:
+            con = db()
+            try:
+                uids = [r["id"] for r in con.execute("SELECT id FROM users WHERE status!='blocked'").fetchall()]
+            finally:
+                con.close()
+            ok_c = fail_c = 0
+            for uid in uids:
+                try:
+                    await send_html(context.bot, uid, esc(text))
+                    ok_c += 1
+                except TelegramError:
+                    fail_c += 1
+            await send_html(context.bot, update.effective_chat.id, f"📢 Sent: {ok_c} · Failed: {fail_c}")
         return
     register_user(update.effective_user)
 
@@ -949,7 +1228,10 @@ async def post_init(app: Application):
 def build_app() -> Application:
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("admin", admin_cmd))
+    app.add_handler(CommandHandler("admins", admins_cmd))
+    app.add_handler(CommandHandler("done", done_cmd))
     app.add_handler(CallbackQueryHandler(callback))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, message_router))
     return app
