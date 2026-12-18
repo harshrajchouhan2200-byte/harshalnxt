@@ -1265,9 +1265,31 @@ async def handle_admin_callback(q, context, data: str):
     elif data == "admin:plans":
         await answer(q)
         plans = fetch_all_plans()
-        rows = [[btn(f"{p['name']} — Link", f"admin:plan:link:{p['id']}", style="primary")] for p in plans]
+        rows = [
+            [
+                btn(f"{p['name']} — Link", f"admin:plan:link:{p['id']}", style="primary"),
+                btn("✏️ Edit", f"admin:plan:edit:{p['id']}", style="success"),
+            ]
+            for p in plans
+        ]
         rows.append([btn("🔙 Back", "admin:menu", style="primary")])
-        await edit_msg(q, "💎 Plans & Delivery Links (tap to edit)", reply_markup=InlineKeyboardMarkup(rows))
+        await edit_msg(q, "💎 Plans & Delivery Links (tap Link or Edit)", reply_markup=InlineKeyboardMarkup(rows))
+    elif data.startswith("admin:plan:edit:"):
+        await answer(q)
+        pid = int(data.rsplit(":", 1)[1])
+        p = fetch_plan(pid)
+        if not p:
+            await edit_msg(q, "❌ Plan not found", reply_markup=back_kb("admin:plans"))
+            return
+        context.user_data["edit_plan_id"] = pid
+        context.user_data["_manual_state"] = "edit_plan_all"
+        await edit_msg(
+            q,
+            f"✏️ Edit Pack #{pid}\n"
+            f"Current: {p['name']} | ₹{float(p['price']):g} | {int(p['validity_days'])}d | {p['premium_link'] or '-'}\n\n"
+            "Send: Name | Price | Days(optional) | Link",
+            reply_markup=back_kb("admin:plans"),
+        )
     elif data.startswith("admin:plan:link:"):
         await answer(q)
         pid = int(data.rsplit(":", 1)[1])
@@ -1361,6 +1383,41 @@ async def message_router(update: Update, context):
             finally:
                 con.close()
             await reply_msg(update, "✅ Pack link updated", context=context)
+        elif state == "edit_plan_all":
+            pid = context.user_data.pop("edit_plan_id", None)
+            p = fetch_plan(pid) if pid else None
+            parts = [x.strip() for x in text.split("|")]
+            if not p or len(parts) < 2:
+                await reply_msg(update, "❌ Format: Name | Price | Days(optional) | Link", context=context)
+                return
+            new_name = parts[0] or p["name"]
+            try:
+                new_price = float(parts[1])
+            except ValueError:
+                await reply_msg(update, "❌ Invalid price", context=context)
+                return
+            if len(parts) >= 4:
+                days_raw, new_link = parts[2], parts[3]
+            elif len(parts) == 3:
+                if parts[2].isdigit():
+                    days_raw, new_link = parts[2], p["premium_link"] or ""
+                else:
+                    days_raw, new_link = str(p["validity_days"]), parts[2]
+            else:
+                days_raw, new_link = str(p["validity_days"]), p["premium_link"] or ""
+            try:
+                new_days = int(days_raw)
+            except ValueError:
+                new_days = int(p["validity_days"])
+            con = db()
+            try:
+                con.execute(
+                    "UPDATE plans SET name=?, price=?, validity_days=?, premium_link=? WHERE id=?",
+                    (new_name, new_price, new_days, new_link, pid),
+                )
+            finally:
+                con.close()
+            await reply_msg(update, f"✅ Pack #{pid} updated", context=context)
         elif state.startswith("set:"):
             key = state.split(":", 1)[1]
             set_setting(key, text)
