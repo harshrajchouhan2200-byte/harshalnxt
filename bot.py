@@ -45,7 +45,8 @@ EMOJI_FILE = "multi.txt"
 ENABLE_PREMIUM_EMOJI = True
 LIFETIME_DAYS = 36500
 VERIFY_COOLDOWN_SEC = 20
-DEFAULT_PURGE_DELAY_SEC = 8
+DEFAULT_PURGE_DELAY_SEC = 60
+QR_PURGE_DELAY_SEC = 600
 
 DEFAULT_WELCOME = "💎 WELCOME TO PREMIUM 💎\n\n👇 Choose a plan below"
 WELCOME_TEXT_DEFAULT = (
@@ -114,6 +115,7 @@ PERMANENT_DEFAULTS = {
     "plan_photo": "",
     "protect_content": "1",
     "purge_delay_sec": str(DEFAULT_PURGE_DELAY_SEC),
+    "qr_purge_delay_sec": str(QR_PURGE_DELAY_SEC),
     "start_plan_style": "primary",
     "start_bottom_style": "success",
 }
@@ -122,7 +124,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger(__name__)
 
 _USER_LAST_ACTION: dict[int, float] = {}
-_PURGE_TASKS: dict[int, asyncio.Task] = {}
+_PURGE_TASKS: dict[tuple[int, str], asyncio.Task] = {}
 
 
 def _load_emoji_map_from_file(path: str) -> dict[str, str]:
@@ -291,12 +293,17 @@ def is_protected() -> bool:
     return get_setting("protect_content", "1") == "1"
 
 
-def get_purge_delay() -> int:
-    raw = (get_setting("purge_delay_sec", str(DEFAULT_PURGE_DELAY_SEC)) or "").strip()
+def get_purge_delay(kind: str = "normal") -> int:
+    if kind == "qr":
+        raw = (get_setting("qr_purge_delay_sec", str(QR_PURGE_DELAY_SEC)) or "").strip()
+        fallback = QR_PURGE_DELAY_SEC
+    else:
+        raw = (get_setting("purge_delay_sec", str(DEFAULT_PURGE_DELAY_SEC)) or "").strip()
+        fallback = DEFAULT_PURGE_DELAY_SEC
     try:
-        return max(0, min(int(raw), 3600))
+        return max(0, min(int(raw), 86400))
     except ValueError:
-        return DEFAULT_PURGE_DELAY_SEC
+        return fallback
 
 
 def get_style(key: str, default: str) -> str:
@@ -337,36 +344,36 @@ async def purge_previous_chat(bot, chat_id: int, context, keep_start_only: bool 
         await asyncio.gather(*(bot.delete_message(chat_id, mid) for mid in to_delete), return_exceptions=True)
 
 
-def schedule_old_msgs_purge(bot, chat_id: int, context, current_msg_ids: list[int] | None = None):
-    """Purge ONLY old messages after delay; keep current active message(s) safe."""
-    delay = get_purge_delay()
-    old_task = _PURGE_TASKS.get(chat_id)
+def schedule_purge(bot, chat_id: int, context, msg_ids: list[int], kind: str = "normal"):
+    """Delete given message IDs after delay (1 min normal, 10 min QR/buying), keeping /start safe."""
+    delay = get_purge_delay(kind)
+    task_key = (chat_id, kind)
+    old_task = _PURGE_TASKS.get(task_key)
     if old_task and not old_task.done():
         old_task.cancel()
-    if delay <= 0:
+    if delay <= 0 or not msg_ids:
         return
 
-    keep_ids = set(current_msg_ids or [])
-    if context.user_data.get("start_msg_id") is not None:
-        keep_ids.add(int(context.user_data["start_msg_id"]))
+    start_id = context.user_data.get("start_msg_id") if context else None
+    target_ids = [int(m) for m in msg_ids if start_id is None or int(m) != int(start_id)]
+    if not target_ids:
+        return
 
     async def _worker():
         try:
             await asyncio.sleep(delay)
             tracked: list[int] = context.user_data.get("tracked_msg_ids") or []
-            to_delete = [mid for mid in tracked if mid not in keep_ids]
-            context.user_data["tracked_msg_ids"] = [mid for mid in tracked if mid in keep_ids]
-            if to_delete:
-                await asyncio.gather(
-                    *(bot.delete_message(chat_id, mid) for mid in to_delete),
-                    return_exceptions=True,
-                )
+            context.user_data["tracked_msg_ids"] = [m for m in tracked if m not in set(target_ids)]
+            await asyncio.gather(
+                *(bot.delete_message(chat_id, mid) for mid in target_ids),
+                return_exceptions=True,
+            )
         except asyncio.CancelledError:
             pass
         except Exception as exc:
-            logger.warning("old purge error: %s", exc)
+            logger.warning("purge (%s) error: %s", kind, exc)
 
-    _PURGE_TASKS[chat_id] = asyncio.create_task(_worker())
+    _PURGE_TASKS[task_key] = asyncio.create_task(_worker())
 
 
 def init_db():
@@ -606,11 +613,11 @@ def admin_main_keyboard():
         [btn("🧾 Edit Proof Template", "admin:set:proof_template", style="primary"), btn("🏦 Edit UPI ID", "admin:set:upi_id", style="primary")],
         [btn("📝 Edit Plan Default", "admin:set:default_plan_msg", style="primary"), btn("💳 Edit Pay Default", "admin:set:default_pay_msg", style="primary")],
         [btn("📤 Forward Proof", "admin:proof:send", style="primary"), btn("📢 Broadcast", "admin:broadcast", style="primary")],
-        [btn("🎨 Button Colours", "admin:colors", style="primary"), btn("⏱ Purge Delay", "admin:set:purge_delay_sec", style="primary")],
-        [btn("⚙️ Bot Settings", "admin:settings", style="primary"), btn("🖼️ Welcome Media", "admin:welcome", style="primary")],
-        [btn("🥵 Demo Videos", "admin:demo", style="danger"), btn("🛡 Content Protection", "admin:protect", style="primary")],
+        [btn("🎨 Button Colours", "admin:colors", style="primary"), btn("⏱ Purge Delay (1m)", "admin:set:purge_delay_sec", style="primary")],
+        [btn("💳 QR Purge (10m)", "admin:set:qr_purge_delay_sec", style="primary"), btn("⚙️ Bot Settings", "admin:settings", style="primary")],
+        [btn("🖼️ Welcome Media", "admin:welcome", style="primary"), btn("🥵 Demo Videos", "admin:demo", style="danger")],
+        [btn("🛡 Content Protection", "admin:protect", style="primary"), btn("🧬 Clone Bot", "admin:clone_bot", style="danger")],
         [btn("🏷 Change Bot Name", "admin:change_name", style="primary"), btn("🖼 Change Bot Photo", "admin:change_photo", style="primary")],
-        [btn("🧬 Clone Bot", "admin:clone_bot", style="danger")],
         [btn("📤 Export DB+Media", "admin:db:export", style="success"), btn("📥 Import DB+Media", "admin:db:import", style="danger")],
         [btn("💾 Backup SQLite", "admin:db:backup", style="primary")],
     ])
@@ -807,7 +814,8 @@ async def send_start_screen(bot, chat_id: int, context):
     main_msg = await send_msg(bot, chat_id, welcome_text, reply_markup=kb, context=context, is_start=True)
     if main_msg:
         current_ids.append(main_msg.message_id)
-    schedule_old_msgs_purge(bot, chat_id, context, current_msg_ids=current_ids)
+    extra_ids = [mid for mid in current_ids if main_msg is None or mid != main_msg.message_id]
+    schedule_purge(bot, chat_id, context, extra_ids, kind="normal")
     return main_msg
 
 
@@ -1024,7 +1032,7 @@ async def send_plan_demo_batch(bot, chat_id: int, pid: int, context):
     main = await send_html(bot, chat_id, msg_text, reply_markup=kb, context=context) or await send_msg(bot, chat_id, msg_text, reply_markup=kb, context=context)
     if main:
         current_ids.append(main.message_id)
-    schedule_old_msgs_purge(bot, chat_id, context, current_msg_ids=current_ids)
+    schedule_purge(bot, chat_id, context, current_ids, kind="qr")
     return main
 
 
@@ -1038,7 +1046,8 @@ async def menu_howtobuy(q, context):
     await purge_previous_chat(context.bot, q.message.chat_id, context, keep_start_only=False)
     msg = get_setting("howtobuy_msg", "") or "📖 How to Buy"
     sent = await send_msg(context.bot, q.message.chat_id, msg, reply_markup=back_kb("menu:home"), context=context)
-    schedule_old_msgs_purge(context.bot, q.message.chat_id, context, current_msg_ids=[sent.message_id] if sent else [])
+    if sent:
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
 
 
 async def menu_support(q, context):
@@ -1050,7 +1059,8 @@ async def menu_support(q, context):
         [btn("🔙 Cancel", "menu:home", style="danger")],
     ])
     sent = await send_msg(context.bot, q.message.chat_id, msg, reply_markup=kb, context=context)
-    schedule_old_msgs_purge(context.bot, q.message.chat_id, context, current_msg_ids=[sent.message_id] if sent else [])
+    if sent:
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
 
 
 async def menu_support_contact(q, context):
@@ -1079,7 +1089,8 @@ async def menu_proof(q, context):
     rows.append([btn("🔙 Back", "menu:home", style="primary")])
     msg = get_setting("proof_msg", "") or "🎯 Proof of Our Delivery"
     sent = await send_msg(context.bot, q.message.chat_id, msg, reply_markup=InlineKeyboardMarkup(rows), context=context)
-    schedule_old_msgs_purge(context.bot, q.message.chat_id, context, current_msg_ids=[sent.message_id] if sent else [])
+    if sent:
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
 
 
 async def plan_view(q, context, pid: int):
@@ -1147,7 +1158,8 @@ async def plan_pay(q, context, pid: int):
     except TelegramError as exc:
         logger.warning("HTML photo caption failed: %s", exc)
         sent_qr = await send_photo_msg(context.bot, q.message.chat_id, qr_buf, msg_text, reply_markup=kb, context=context)
-    schedule_old_msgs_purge(context.bot, q.message.chat_id, context, current_msg_ids=[sent_qr.message_id] if sent_qr else [])
+    if sent_qr:
+        schedule_purge(context.bot, q.message.chat_id, context, [sent_qr.message_id], kind="qr")
 
 
 async def verify_start(q, context, pid: int):
@@ -1159,13 +1171,15 @@ async def verify_start(q, context, pid: int):
     await purge_previous_chat(context.bot, q.message.chat_id, context, keep_start_only=False)
     context.user_data["verify_plan_id"] = pid
     context.user_data["verify_state"] = "awaiting_screenshot"
-    await send_msg(
+    sent = await send_msg(
         context.bot,
         q.message.chat_id,
         "📱 Send your payment screenshot now\n\nMake sure the transaction ID is clearly visible.",
         reply_markup=back_kb("menu:home"),
         context=context,
     )
+    if sent:
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="qr")
 
 
 async def verify_handle_message(update: Update, context):
@@ -1181,7 +1195,7 @@ async def verify_handle_message(update: Update, context):
             return True
         context.user_data["verify_screenshot"] = msg.photo[-1].file_id
         context.user_data["verify_state"] = "awaiting_utr"
-        await reply_msg(
+        sent = await reply_msg(
             update,
             "✅ Payment screenshot prapt ho gaya!\n"
             "━━━━━━━━━━━━━━━\n"
@@ -1191,6 +1205,8 @@ async def verify_handle_message(update: Update, context):
             "⚠️ Valid UTR ke bina order forward nahi hoga.",
             context=context,
         )
+        if sent:
+            schedule_purge(context.bot, msg.chat_id, context, [sent.message_id], kind="qr")
         return True
 
     if state == "awaiting_utr":
@@ -1272,7 +1288,8 @@ async def verify_handle_message(update: Update, context):
                 logger.warning("admin notify %s failed: %s", admin_id, exc)
 
         sent = await reply_msg(update, "✅ Payment submitted!\n\n⏳ Waiting for admin approval...", context=context)
-        schedule_old_msgs_purge(context.bot, msg.chat_id, context, current_msg_ids=[sent.message_id] if sent else [])
+        if sent:
+            schedule_purge(context.bot, msg.chat_id, context, [sent.message_id], kind="normal")
         return True
 
     return False
@@ -1326,7 +1343,9 @@ async def help_cmd(update: Update, context):
             "/admins — View admin IDs & panel\n"
             "/done — Finish multi-step media upload"
         )
-    await reply_msg(update, msg, context=context)
+    sent = await reply_msg(update, msg, context=context)
+    if sent:
+        schedule_purge(context.bot, update.effective_chat.id, context, [sent.message_id], kind="normal")
 
 
 async def admin_cmd(update: Update, context):
@@ -1402,8 +1421,8 @@ async def admin_dashboard(q, context):
 
     best_txt = f"{best['plan_name']} ({best['c']})" if best else "-"
     active_upi = esc(get_setting("upi_id"))
-    active_purge = get_purge_delay()
-    purge_txt = "OFF" if active_purge == 0 else f"{active_purge}s"
+    purge_1m = get_purge_delay("normal")
+    purge_10m = get_purge_delay("qr")
     top_style = esc(get_style("start_plan_style", "primary"))
     bot_style = esc(get_style("start_bottom_style", "success"))
     proof_ch = esc(get_setting("proof_channel") or "Not set")
@@ -1426,7 +1445,8 @@ async def admin_dashboard(q, context):
         "━━━━━━━━━━━━━━━━━━━━\n"
         "⚙️ ACTIVE SETTINGS\n"
         f"🏦 UPI: <code>{active_upi}</code>\n"
-        f"⏱ Purge Delay: {purge_txt}\n"
+        f"⏱ Purge (Normal): {'OFF' if purge_1m == 0 else f'{purge_1m}s'}\n"
+        f"💳 Purge (QR/Buy): {'OFF' if purge_10m == 0 else f'{purge_10m}s'}\n"
         f"🎨 Top/Bottom: {top_style} / {bot_style}\n"
         f"🏪 Proof Channel: {proof_ch}"
     )
@@ -1833,11 +1853,12 @@ async def handle_admin_callback(q, context, data: str):
         return
     if data == "admin:settings":
         await answer(q)
-        cur_delay = get_purge_delay()
-        delay_lbl = "OFF" if cur_delay == 0 else f"{cur_delay}s"
+        cur_1m = get_purge_delay("normal")
+        cur_10m = get_purge_delay("qr")
         rows = [
             [btn("🏦 UPI ID", "admin:set:upi_id", style="primary")],
-            [btn(f"⏱ Purge Delay ({delay_lbl})", "admin:set:purge_delay_sec", style="primary")],
+            [btn(f"⏱ Purge 1m ({cur_1m}s)", "admin:set:purge_delay_sec", style="primary")],
+            [btn(f"💳 QR Purge ({cur_10m}s)", "admin:set:qr_purge_delay_sec", style="primary")],
             [btn("🔓 Premium Fallback", "admin:set:premium_channel", style="primary")],
             [btn("🆘 Support Username/Link", "admin:set:support_id", style="primary")],
             [btn("🏪 Proof Channel", "admin:set:proof_channel", style="primary")],
@@ -1850,12 +1871,19 @@ async def handle_admin_callback(q, context, data: str):
         key = data.split(":", 2)[2]
         context.user_data["_manual_state"] = f"set:{key}"
         if key == "purge_delay_sec":
-            cur = get_purge_delay()
+            cur = get_purge_delay("normal")
             await edit_msg(
                 q,
-                f"⏱ Current Old Message Purge Delay: {cur} sec\n\n"
-                "Naya delay seconds mein bhejein (jaise 10, 20, 30, ya 0 for OFF).\n"
-                "Yeh sirf OLD messages par lagega; current active screen safe rahegi.",
+                f"⏱ Current Normal Purge Delay: {cur} sec (default 60s = 1 min).\n"
+                "Naya delay seconds mein bhejein (0 for OFF).",
+                reply_markup=back_kb("admin:menu"),
+            )
+        elif key == "qr_purge_delay_sec":
+            cur = get_purge_delay("qr")
+            await edit_msg(
+                q,
+                f"💳 Current QR/Buying Purge Delay: {cur} sec (default 600s = 10 min).\n"
+                "Naya delay seconds mein bhejein (0 for OFF).",
                 reply_markup=back_kb("admin:menu"),
             )
         else:
@@ -2034,15 +2062,15 @@ async def handle_admin_state(update: Update, context, state: str) -> bool:
 
     if state.startswith("set:"):
         key = state.split(":", 1)[1]
-        if key == "purge_delay_sec":
+        if key in {"purge_delay_sec", "qr_purge_delay_sec"}:
             if not text.isdigit():
-                await reply_msg(update, "❌ Sirf seconds number bhejein (e.g. 10, 20, ya 0 for OFF).", context=context)
+                await reply_msg(update, "❌ Sirf seconds number bhejein (e.g. 60, 600, ya 0 for OFF).", context=context)
                 return True
-            val = max(0, min(int(text), 3600))
+            val = max(0, min(int(text), 86400))
             set_setting(key, str(val))
             context.user_data.pop("_manual_state", None)
             status = "OFF" if val == 0 else f"{val} sec"
-            await reply_msg(update, f"✅ Purge delay set to: {status} (sirf old messages par apply hoga).", context=context)
+            await reply_msg(update, f"✅ {key} set to: {status}.", context=context)
             return True
         set_setting(key, text)
         context.user_data.pop("_manual_state", None)
