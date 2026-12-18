@@ -570,7 +570,6 @@ def back_kb(target: str = "admin:menu"):
 
 
 def start_menu_keyboard(plans):
-    """Exact start menu layout without My Membership button."""
     top_style = get_style("start_plan_style", "primary")
     bottom_style = get_style("start_bottom_style", "success")
     rows = [[btn(f"💎 {p['name']}", f"plan:view:{p['id']}", style=top_style)] for p in plans]
@@ -823,7 +822,6 @@ async def menu_home(q, context):
 
 
 async def menu_membership(q, context):
-    """Kept accessible strictly for membership flow (I have paid / View plans / Cancel)."""
     await answer(q)
     uid = q.from_user.id
     con = db()
@@ -1201,13 +1199,14 @@ async def backup_sqlite(q, context):
         src.close()
     try:
         with open(dest, "rb") as f:
-            await context.bot.send_document(q.message.chat_id, f, filename="next.sqlite", caption="💾 SQLite Backup")
+            sent = await context.bot.send_document(q.message.chat_id, f, filename="next.sqlite", caption="💾 SQLite Backup")
+            track_msg(context, sent)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 async def export_database(q, context):
-    await answer(q, "Exporting...")
+    await answer(q, "Preparing...")
     tmp = tempfile.mkdtemp(prefix="bexport_")
     try:
         db_dest = os.path.join(tmp, "next.sqlite")
@@ -1218,13 +1217,100 @@ async def export_database(q, context):
         finally:
             out.close()
             src.close()
+
+        media_dir = os.path.join(tmp, "media")
+        os.makedirs(media_dir, exist_ok=True)
+        refs = []
+        con = db()
+        try:
+            for r in con.execute("SELECT id, media_type, file_id FROM demo_media"):
+                if r["file_id"]:
+                    refs.append(("demo", r["id"], r["file_id"], r["media_type"] or "doc"))
+            for r in con.execute("SELECT id, screenshot_file_id FROM payments WHERE screenshot_file_id IS NOT NULL"):
+                refs.append(("payment", r["id"], r["screenshot_file_id"], "photo"))
+            for r in con.execute("SELECT id, image_file_id FROM plans WHERE image_file_id IS NOT NULL"):
+                refs.append(("plan", r["id"], r["image_file_id"], "photo"))
+            wi = con.execute("SELECT value FROM settings WHERE key='welcome_image'").fetchone()
+            if wi and wi["value"]:
+                refs.append(("setting", "welcome_image", wi["value"], "photo"))
+            wv = con.execute("SELECT value FROM settings WHERE key='welcome_videos'").fetchone()
+            if wv and wv["value"]:
+                try:
+                    arr = json.loads(wv["value"])
+                except Exception:
+                    arr = []
+                for idx, fid in enumerate(arr):
+                    if fid:
+                        refs.append(("setting", f"welcome_videos:{idx}", fid, "video"))
+        finally:
+            con.close()
+
+        manifest = []
+        ok_count = 0
+        fail_count = 0
+        seen = set()
+        ext_map = {
+            "photo": ".jpg",
+            "video": ".mp4",
+            "animation": ".mp4",
+            "audio": ".mp3",
+            "voice": ".ogg",
+            "doc": ".bin",
+        }
+        for kind, ref, fid, mtype in refs:
+            if not fid or fid in seen:
+                continue
+            seen.add(fid)
+            ext = ext_map.get(mtype, ".bin")
+            fname = f"{kind}_{str(ref).replace(':', '_').replace('/', '_')}{ext}"
+            out_path = os.path.join(media_dir, fname)
+            try:
+                tg_file = await context.bot.get_file(fid)
+                await tg_file.download_to_drive(out_path)
+                manifest.append({
+                    "file_id": fid,
+                    "kind": kind,
+                    "ref": ref,
+                    "path": os.path.join("media", fname),
+                    "type": mtype,
+                })
+                ok_count += 1
+            except Exception as exc:
+                logger.warning("export media failed %s: %s", fid, exc)
+                fail_count += 1
+
+        with open(os.path.join(tmp, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         zip_path = os.path.join(tempfile.gettempdir(), f"export_{ts}.zip")
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(db_dest, "next.sqlite")
+            for root, _dirs, files in os.walk(tmp):
+                for fn in files:
+                    full = os.path.join(root, fn)
+                    zf.write(full, os.path.relpath(full, tmp))
+
+        size_kb = os.path.getsize(zip_path) // 1024
         with open(zip_path, "rb") as f:
-            await context.bot.send_document(q.message.chat_id, f, filename=f"export_{ts}.zip", caption="📤 Export Complete")
-        os.remove(zip_path)
+            sent = await context.bot.send_document(
+                q.message.chat_id,
+                f,
+                filename=f"export_{ts}.zip",
+                caption=(
+                    f"📤 Export Complete\n\n"
+                    f"✅ Media: {ok_count}\n"
+                    f"❌ Failed: {fail_count}\n"
+                    f"📦 Size: {size_kb} KB"
+                ),
+            )
+            track_msg(context, sent)
+        try:
+            os.remove(zip_path)
+        except OSError:
+            pass
+    except Exception as exc:
+        logger.exception("export failed: %s", exc)
+        await answer(q, "❌ Export failed", True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
