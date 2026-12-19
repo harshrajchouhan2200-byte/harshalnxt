@@ -81,14 +81,14 @@ DEFAULT_PLAN_MSG = (
     "⬇️ Tap below to pay &amp; get instant access!"
 )
 DEFAULT_PAY_MSG = (
-    "💳 Scan &amp; Pay Securely ✨\n"
+    "💳 𝙎𝙘𝙖𝙣 &amp; 𝙋𝙖𝙮 𝙎𝙚𝙘𝙪𝙧𝙚𝙡𝙮 ✨\n"
     "━━━━━━━━━━━━━━━\n"
-    "💰 Amount: ₹{price}\n"
-    "💳 UPI: <code>{upi}</code>\n"
+    "💰 𝘼𝙢𝙤𝙪𝙣𝙩: ₹{price}\n"
+    "💳 𝙐𝙋𝙄: <code>{upi}</code>\n\n"
     "━━━━━━━━━━━━━━━\n\n"
-    "📱 Scan this QR with any UPI app\n"
-    "✔️ Amount ₹{price} fills automatically\n"
-    "📱 After paying, tap Verify Payment &amp; send screenshot or UTR"
+    "📱 𝙎𝙘𝙖𝙣 𝙩𝙝𝙞𝙨 𝙌𝙍 𝙬𝙞𝙩𝙝 𝙖𝙣𝙮 𝙐𝙋𝙄 𝙖𝙥𝙥\n"
+    "✔️ 𝘼𝙢𝙤𝙪𝙣𝙩 ₹{price} 𝙛𝙞𝙡𝙡𝙨 𝙖𝙪𝙩𝙤𝙢𝙖𝙩𝙞𝙘𝙖𝙡𝙡𝙮\n"
+    "📱 𝘼𝙛𝙩𝙚𝙧 𝙥𝙖𝙮𝙞𝙣𝙜, 𝙩𝙖𝙥 𝙑𝙚𝙧𝙞𝙛𝙮 𝙋𝙖𝙮𝙢𝙚𝙣𝙩 &amp; 𝙨𝙚𝙣𝙙 𝙨𝙘𝙧𝙚𝙚𝙣𝙨𝙝𝙤𝙩"
 )
 
 FORMAT_LABELS = {
@@ -568,7 +568,7 @@ def init_db():
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (key, val))
 
         cur_upi = con.execute("SELECT value FROM settings WHERE key='upi_id'").fetchone()
-        if not cur_upi or (cur_upi["value"] or "").strip() in {"", "paytm.s2zpx1w@pty"}:
+        if not cur_upi or not (cur_upi["value"] or "").strip():
             con.execute(
                 "INSERT INTO settings(key, value) VALUES('upi_id', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -790,7 +790,7 @@ def render_pay_caption(plan, upi: str) -> str:
         .replace("{plan_name}", esc(plan["name"]))
     )
     rendered = re.sub(
-        r"(💳\s*(?:<b>)?UPI:?(?:</b>)?\s*)([^\n<]+)",
+        r"(💳\s*(?:<b>)?(?:𝙐𝙋𝙄|UPI):?(?:</b>)?\s*)([^\n<]+)",
         lambda m: f"{m.group(1)}<code>{esc(m.group(2).strip())}</code>",
         rendered,
     )
@@ -2189,7 +2189,7 @@ async def message_router(update: Update, context):
         if state.startswith("set:"):
             key = state.split(":", 1)[1]
             clear_admin_states(context)
-            val = msg.photo[-1].file_id if (key == "welcome_image" and msg.photo) else text
+            val = msg.photo[-1].file_id if (key == "welcome_image" and msg.photo) else text.strip()
             set_setting(key, val)
             await reply_msg(update, f"✅ Updated {key}", context=context)
             return
