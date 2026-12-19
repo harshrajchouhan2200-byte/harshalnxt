@@ -51,7 +51,7 @@ EMOJI_FILE = "multi.txt"
 ENABLE_PREMIUM_EMOJI = True
 LIFETIME_DAYS = 36500
 VERIFY_COOLDOWN_SEC = 10
-DEFAULT_PURGE_DELAY_SEC = 60
+DEFAULT_PURGE_DELAY_SEC = 600
 QR_PURGE_DELAY_SEC = 600
 DEFAULT_UPI_ID = "harshal-bhaichouhan@fam"
 
@@ -81,14 +81,12 @@ DEFAULT_PLAN_MSG = (
     "⬇️ Tap below to pay &amp; get instant access!"
 )
 DEFAULT_PAY_MSG = (
-    "💳 𝙎𝙘𝙖𝙣 &amp; 𝙋𝙖𝙮 𝙎𝙚𝙘𝙪𝙧𝙚𝙡𝙮 ✨\n"
-    "━━━━━━━━━━━━━━━\n"
-    "💰 𝘼𝙢𝙤𝙪𝙣𝙩: ₹{price}\n"
-    "💳 𝙐𝙋𝙄: <code>{upi}</code>\n\n"
-    "━━━━━━━━━━━━━━━\n\n"
-    "📱 𝙎𝙘𝙖𝙣 𝙩𝙝𝙞𝙨 𝙌𝙍 𝙬𝙞𝙩𝙝 𝙖𝙣𝙮 𝙐𝙋𝙄 𝙖𝙥𝙥\n"
-    "✔️ 𝘼𝙢𝙤𝙪𝙣𝙩 ₹{price} 𝙛𝙞𝙡𝙡𝙨 𝙖𝙪𝙩𝙤𝙢𝙖𝙩𝙞𝙘𝙖𝙡𝙡𝙮\n"
-    "📱 𝘼𝙛𝙩𝙚𝙧 𝙥𝙖𝙮𝙞𝙣𝙜, 𝙩𝙖𝙥 𝙑𝙚𝙧𝙞𝙛𝙮 𝙋𝙖𝙮𝙢𝙚𝙣𝙩 &amp; 𝙨𝙚𝙣𝙙 𝙨𝙘𝙧𝙚𝙚𝙣𝙨𝙝𝙤𝙩"
+    "💳 Scan &amp; Pay Securely ✨\n"
+    "💰 Amount: ₹{price}\n"
+    "💳 UPI: <code>{upi}</code>\n\n"
+    "📱 Scan this QR with any UPI app\n"
+    "✔️ Amount ₹{price} fills automatically\n"
+    "📱 After paying, tap Verify Payment &amp; send screenshot"
 )
 
 FORMAT_LABELS = {
@@ -144,7 +142,7 @@ LAST_HEALTH_OK = 0.0
 LAST_HOOK_TS = 0.0
 
 _USER_LAST_ACTION: dict[int, float] = {}
-_PURGE_TASKS: dict[tuple[int, str], asyncio.Task] = {}
+_PURGE_TASKS: dict[tuple[int, int], asyncio.Task] = {}
 
 
 def _load_emoji_map_from_file(path: str) -> dict[str, str]:
@@ -391,14 +389,37 @@ def clear_admin_states(context):
 
 
 def track_msg(context, sent_msg, is_start: bool = False):
-    if not sent_msg or not context:
+    if not sent_msg:
         return
-    tracked: list[int] = context.user_data.setdefault("tracked_msg_ids", [])
+    chat_id = int(sent_msg.chat_id)
     mid = int(sent_msg.message_id)
-    if mid not in tracked:
-        tracked.append(mid)
-    if is_start:
-        context.user_data["start_msg_id"] = mid
+    if context is not None:
+        tracked: list[int] = context.user_data.setdefault("tracked_msg_ids", [])
+        if mid not in tracked:
+            tracked.append(mid)
+        if is_start:
+            context.user_data["start_msg_id"] = mid
+    try:
+        con = db()
+        try:
+            con.execute("INSERT OR IGNORE INTO chat_msg_log(chat_id, message_id) VALUES(?, ?)", (chat_id, mid))
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+
+
+def _remove_logged_msgs(chat_id: int, msg_ids: list[int]):
+    if not msg_ids:
+        return
+    try:
+        con = db()
+        try:
+            con.executemany("DELETE FROM chat_msg_log WHERE chat_id=? AND message_id=?", [(chat_id, int(m)) for m in msg_ids])
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
 
 
 async def purge_previous_chat(bot, chat_id: int, context, keep_start_only: bool = False):
@@ -421,37 +442,39 @@ async def purge_previous_chat(bot, chat_id: int, context, keep_start_only: bool 
 
     if to_delete:
         await asyncio.gather(*(bot.delete_message(chat_id, mid) for mid in to_delete), return_exceptions=True)
+        _remove_logged_msgs(chat_id, to_delete)
 
 
-def schedule_purge(bot, chat_id: int, context, msg_ids: list[int], kind: str = "normal"):
+def schedule_purge(bot, chat_id: int, context, msg_ids: list[int], kind: str = "menu"):
     delay = get_purge_delay(kind)
-    task_key = (chat_id, kind)
-    old_task = _PURGE_TASKS.get(task_key)
-    if old_task and not old_task.done():
-        old_task.cancel()
     if delay <= 0 or not msg_ids:
         return
 
-    start_id = context.user_data.get("start_msg_id") if context else None
-    target_ids = [int(m) for m in msg_ids if start_id is None or int(m) != int(start_id)]
-    if not target_ids:
-        return
+    for raw_mid in msg_ids:
+        mid = int(raw_mid)
+        key = (chat_id, mid)
+        old_task = _PURGE_TASKS.get(key)
+        if old_task and not old_task.done():
+            old_task.cancel()
 
-    async def _worker():
-        try:
-            await asyncio.sleep(delay)
-            tracked: list[int] = context.user_data.get("tracked_msg_ids") or []
-            context.user_data["tracked_msg_ids"] = [m for m in tracked if m not in set(target_ids)]
-            await asyncio.gather(
-                *(bot.delete_message(chat_id, mid) for mid in target_ids),
-                return_exceptions=True,
-            )
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.warning("purge (%s) error: %s", kind, exc)
+        async def _worker(target_mid: int, task_key: tuple[int, int]):
+            try:
+                await asyncio.sleep(delay)
+                if context is not None:
+                    tracked: list[int] = context.user_data.get("tracked_msg_ids") or []
+                    context.user_data["tracked_msg_ids"] = [m for m in tracked if m != target_mid]
+                await bot.delete_message(chat_id, target_mid)
+                _remove_logged_msgs(chat_id, [target_mid])
+            except asyncio.CancelledError:
+                pass
+            except TelegramError:
+                _remove_logged_msgs(chat_id, [target_mid])
+            except Exception as exc:
+                logger.warning("purge (%s) error: %s", kind, exc)
+            finally:
+                _PURGE_TASKS.pop(task_key, None)
 
-    _PURGE_TASKS[task_key] = asyncio.create_task(_worker())
+        _PURGE_TASKS[key] = asyncio.create_task(_worker(mid, key))
 
 
 def sync_plans_from_json(path: str = PLANS_JSON_FILE):
@@ -558,6 +581,11 @@ def init_db():
                 event TEXT,
                 details TEXT,
                 created_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS chat_msg_log(
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                PRIMARY KEY(chat_id, message_id)
             );
             CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
             CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
@@ -732,14 +760,15 @@ def admin_main_keyboard():
     return InlineKeyboardMarkup([
         [btn("📊 Dashboard", "admin:dashboard", style="success"), btn("💎 Plans", "admin:plans", style="success")],
         [btn("🔗 Plan Links", "admin:plans:links", style="primary"), btn("✏️ Edit / Delete Plans", "admin:plans:view", style="primary")],
-        [btn("📝 Plain Text Edit", "admin:plain_menu", style="success"), btn("🧹 Clear State", "admin:state:clear", style="danger")],
-        [btn("👥 All Users", "admin:users:0", style="primary"), btn("📤 Forward Proof", "admin:proof:send", style="primary")],
+        [btn("🤖 Bot Name", "admin:bot:name", style="primary"), btn("🧬 Bot Bio", "admin:bot:bio", style="primary")],
+        [btn("🧹 Clear All Chats", "admin:chats:clear", style="danger"), btn("🧼 Clear State", "admin:state:clear", style="primary")],
+        [btn("📝 Plain Text Edit", "admin:plain_menu", style="success"), btn("👥 All Users", "admin:users:0", style="primary")],
+        [btn("📤 Forward Proof", "admin:proof:send", style="primary"), btn("🏦 Edit UPI ID", "admin:set:upi_id", style="primary")],
         [btn("✏️ Edit Welcome Text", "admin:set:welcome_text", style="primary"), btn("✏️ Edit How to Buy", "admin:set:howtobuy_msg", style="primary")],
         [btn("✏️ Edit Support Text", "admin:set:support_msg", style="primary"), btn("✏️ Edit Proof Menu", "admin:set:proof_msg", style="primary")],
-        [btn("🧾 Edit Proof Template", "admin:set:proof_template", style="primary"), btn("🏦 Edit UPI ID", "admin:set:upi_id", style="primary")],
-        [btn("📝 Edit Plan Default", "admin:set:default_plan_msg", style="primary"), btn("💳 Edit Pay Default", "admin:set:default_pay_msg", style="primary")],
-        [btn("📢 Broadcast", "admin:broadcast", style="primary"), btn("🎨 Button Colours", "admin:colors", style="primary")],
-        [btn("⏱ Purge Delay (1m)", "admin:set:purge_delay_sec", style="primary"), btn("💳 QR Purge (10m)", "admin:set:qr_purge_delay_sec", style="primary")],
+        [btn("🧾 Edit Proof Template", "admin:set:proof_template", style="primary"), btn("💳 Edit Pay Default", "admin:set:default_pay_msg", style="primary")],
+        [btn("📝 Edit Plan Default", "admin:set:default_plan_msg", style="primary"), btn("📢 Broadcast", "admin:broadcast", style="primary")],
+        [btn("🎨 Button Colours", "admin:colors", style="primary"), btn("⏱ Purge Delay (10m)", "admin:set:purge_delay_sec", style="primary")],
         [btn("⚙️ Bot Settings", "admin:settings", style="primary"), btn("🖼️ Welcome Media", "admin:welcome", style="primary")],
         [btn("🎬 Demo Media", "admin:demo", style="danger"), btn("🛡 Content Protection", "admin:protect", style="primary")],
         [btn("📤 Export DB+Media", "admin:db:export", style="success"), btn("📥 Import DB+Media", "admin:db:import", style="danger")],
@@ -787,7 +816,6 @@ def render_pay_caption(plan, upi: str) -> str:
     rendered = (
         tpl.replace("{price}", str(price_int))
         .replace("{upi}", esc(clean_upi))
-        .replace("{plan_name}", esc(plan["name"]))
     )
     rendered = re.sub(
         r"(💳\s*(?:<b>)?(?:𝙐𝙋𝙄|UPI):?(?:</b>)?\s*)([^\n<]+)",
@@ -813,8 +841,7 @@ async def send_msg(bot, chat_id, text, reply_markup=None, context=None, is_start
     if sent is None:
         plain = "".join(ch for ch in clean if ord(ch) < 0x1F000)
         sent = await bot.send_message(chat_id, plain, reply_markup=reply_markup, protect_content=protect)
-    if context is not None:
-        track_msg(context, sent, is_start=is_start)
+    track_msg(context, sent, is_start=is_start)
     return sent
 
 
@@ -836,8 +863,7 @@ async def reply_msg(update, text, reply_markup=None, context=None):
     if sent is None:
         plain = "".join(ch for ch in clean if ord(ch) < 0x1F000)
         sent = await update.message.reply_text(plain, reply_markup=reply_markup, protect_content=protect)
-    if context is not None:
-        track_msg(context, sent)
+    track_msg(context, sent)
     return sent
 
 
@@ -857,8 +883,7 @@ async def reply_q(q, text, reply_markup=None, context=None):
     if sent is None:
         plain = "".join(ch for ch in clean if ord(ch) < 0x1F000)
         sent = await q.message.reply_text(plain, reply_markup=reply_markup, protect_content=protect)
-    if context is not None:
-        track_msg(context, sent)
+    track_msg(context, sent)
     return sent
 
 
@@ -891,8 +916,7 @@ async def send_html(bot, chat_id, text, reply_markup=None, context=None, is_star
             protect_content=protect,
             disable_web_page_preview=True,
         )
-        if context is not None:
-            track_msg(context, sent, is_start=is_start)
+        track_msg(context, sent, is_start=is_start)
         return sent
     except TelegramError as exc:
         logger.warning("send_html failed: %s", exc)
@@ -911,14 +935,12 @@ async def send_photo_msg(bot, chat_id, photo, text, reply_markup=None, force_pro
             reply_markup=reply_markup,
             protect_content=protect,
         )
-        if context is not None:
-            track_msg(context, sent)
+        track_msg(context, sent)
         return sent
     except TelegramError:
         clean, ents = build_entities(text)
         sent = await bot.send_photo(chat_id, photo, caption=clean, caption_entities=ents, reply_markup=reply_markup, protect_content=protect)
-        if context is not None:
-            track_msg(context, sent)
+        track_msg(context, sent)
         return sent
 
 
@@ -958,8 +980,7 @@ async def send_start_screen(bot, chat_id: int, context):
     main_msg = await send_html(bot, chat_id, welcome_text, reply_markup=kb, context=context, is_start=True)
     if main_msg:
         current_ids.append(main_msg.message_id)
-    extra_ids = [mid for mid in current_ids if main_msg is None or mid != main_msg.message_id]
-    schedule_purge(bot, chat_id, context, extra_ids, kind="normal")
+    schedule_purge(bot, chat_id, context, current_ids, kind="menu")
     return main_msg
 
 
@@ -1093,6 +1114,41 @@ async def send_plan_demo_batch(bot, chat_id: int, pid: int, context):
     schedule_purge(bot, chat_id, context, current_ids, kind="qr")
 
 
+async def _clear_all_bot_chats(bot, admin_chat_id: int):
+    con = db()
+    try:
+        rows = con.execute("SELECT chat_id, message_id FROM chat_msg_log").fetchall()
+    finally:
+        con.close()
+
+    deleted = 0
+    failed = 0
+    sem = asyncio.Semaphore(15)
+
+    async def _del(cid: int, mid: int):
+        nonlocal deleted, failed
+        async with sem:
+            try:
+                await bot.delete_message(cid, mid)
+                deleted += 1
+            except TelegramError:
+                failed += 1
+
+    await asyncio.gather(*(_del(int(r["chat_id"]), int(r["message_id"])) for r in rows))
+
+    con = db()
+    try:
+        con.execute("DELETE FROM chat_msg_log")
+    finally:
+        con.close()
+
+    await send_html(
+        bot,
+        admin_chat_id,
+        f"🧹 Clear All Chats Complete\n✅ Deleted: {deleted}\n⚠️ Skipped/Old: {failed}",
+    )
+
+
 async def menu_home(q, context):
     await answer(q)
     await send_start_screen(context.bot, q.message.chat_id, context)
@@ -1132,7 +1188,7 @@ async def menu_membership(q, context):
     )
     sent = await send_html(context.bot, q.message.chat_id, msg, reply_markup=InlineKeyboardMarkup(rows), context=context)
     if sent:
-        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="menu")
 
 
 async def menu_howtobuy(q, context):
@@ -1141,7 +1197,7 @@ async def menu_howtobuy(q, context):
     kb = with_admin_edit_btn(back_kb("menu:home"), "howtobuy_msg", q.from_user.id)
     sent = await send_msg(context.bot, q.message.chat_id, get_setting("howtobuy_msg", ""), reply_markup=kb, context=context)
     if sent:
-        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="menu")
 
 
 async def menu_support(q, context):
@@ -1154,7 +1210,7 @@ async def menu_support(q, context):
     kb = with_admin_edit_btn(kb, "support_msg", q.from_user.id)
     sent = await send_msg(context.bot, q.message.chat_id, get_setting("support_msg", ""), reply_markup=kb, context=context)
     if sent:
-        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="menu")
 
 
 async def menu_support_contact(q, context):
@@ -1180,7 +1236,7 @@ async def menu_proof(q, context):
     kb = with_admin_edit_btn(InlineKeyboardMarkup(rows), "proof_msg", q.from_user.id)
     sent = await send_msg(context.bot, q.message.chat_id, get_setting("proof_msg", ""), reply_markup=kb, context=context)
     if sent:
-        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="normal")
+        schedule_purge(context.bot, q.message.chat_id, context, [sent.message_id], kind="menu")
 
 
 async def plan_view(q, context, pid: int):
@@ -1301,7 +1357,7 @@ async def verify_handle_message(update: Update, context):
             logger.warning("admin notify %s failed: %s", admin_id, exc)
     sent = await reply_msg(update, "✅ Payment submitted! Waiting for admin approval...", context=context)
     if sent:
-        schedule_purge(context.bot, msg.chat_id, context, [sent.message_id], kind="normal")
+        schedule_purge(context.bot, msg.chat_id, context, [sent.message_id], kind="menu")
     return True
 
 
@@ -1338,7 +1394,7 @@ async def help_cmd(update: Update, context):
         txt += "\n/admin — Admin panel\n/admins — Admins list\n/done — Finish upload\n/cancel — Clear active state"
     sent = await reply_msg(update, txt, context=context)
     if sent:
-        schedule_purge(context.bot, update.effective_chat.id, context, [sent.message_id], kind="normal")
+        schedule_purge(context.bot, update.effective_chat.id, context, [sent.message_id], kind="menu")
 
 
 async def cancel_cmd(update: Update, context):
@@ -1357,7 +1413,9 @@ async def admin_cmd(update: Update, context):
         return
     clear_admin_states(context)
     await purge_previous_chat(context.bot, update.effective_chat.id, context, keep_start_only=False)
-    await send_msg(context.bot, update.effective_chat.id, "👑 Admin Panel", reply_markup=admin_main_keyboard(), context=context)
+    sent = await send_msg(context.bot, update.effective_chat.id, "👑 Admin Panel", reply_markup=admin_main_keyboard(), context=context)
+    if sent:
+        schedule_purge(context.bot, update.effective_chat.id, context, [sent.message_id], kind="menu")
 
 
 async def admins_cmd(update: Update, context):
@@ -1697,7 +1755,22 @@ async def open_plain_editor(q, context, key: str):
 
 
 async def handle_admin_callback(q, context, data: str):
-    if data == "admin:state:clear":
+    if data == "admin:bot:name":
+        await answer(q)
+        clear_admin_states(context)
+        context.user_data["_manual_state"] = "set_bot_name"
+        await edit_msg(q, "🤖 Send new Bot Profile Name (2–64 chars) or /cancel:", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:bot:bio":
+        await answer(q)
+        clear_admin_states(context)
+        context.user_data["_manual_state"] = "set_bot_bio"
+        await edit_msg(q, "🧬 Send new Bot Bio / Short Description (up to 120 chars) or /cancel:", reply_markup=back_kb("admin:menu"))
+    elif data == "admin:chats:clear":
+        await answer(q, "Clearing chats...")
+        clear_admin_states(context)
+        await purge_previous_chat(context.bot, q.message.chat_id, context, keep_start_only=False)
+        asyncio.create_task(_clear_all_bot_chats(context.bot, q.message.chat_id))
+    elif data == "admin:state:clear":
         clear_admin_states(context)
         await answer(q, "State cleared")
         await edit_msg(q, "👑 Admin Panel", reply_markup=admin_main_keyboard())
@@ -1993,6 +2066,19 @@ async def message_router(update: Update, context):
         if text == "/cancel":
             clear_admin_states(context)
             await reply_msg(update, "🧹 Active state cleared.", context=context)
+            return
+        if state == "set_bot_name":
+            clear_admin_states(context)
+            if len(text) < 2:
+                await reply_msg(update, "❌ Name too short.", context=context)
+                return
+            await context.bot.set_my_name(name=text[:64])
+            await reply_msg(update, f"✅ Bot name updated to: {esc(text[:64])}", context=context)
+            return
+        if state == "set_bot_bio":
+            clear_admin_states(context)
+            await context.bot.set_my_short_description(short_description=text[:120])
+            await reply_msg(update, "✅ Bot bio updated.", context=context)
             return
         if state == "welcome_videos" and msg.video:
             context.user_data.setdefault("wv_tmp", []).append(msg.video.file_id)
